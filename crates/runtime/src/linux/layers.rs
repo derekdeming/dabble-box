@@ -276,7 +276,9 @@ impl Filesystem for LayerFilesystem {
             return;
         }
         match self.catalog.reader(inode) {
-            Ok(Some(_)) => reply.opened(inode, 0),
+            // Content-addressed files never change. Reopening one for another VM
+            // must keep the same cached pages instead of invalidating shared data.
+            Ok(Some(_)) => reply.opened(inode, fuser::consts::FOPEN_KEEP_CACHE),
             Ok(None) => reply.error(libc::ENOENT),
             Err(_) => reply.error(libc::EIO),
         }
