@@ -117,4 +117,6 @@ Records, snapshot jobs and retained captures have configured admission bounds. R
 
 A host restart stops uncertain VMs and reconciles their owned resources. A failed cleanup retains capacity. Restart the affected host after correcting device/mount issues; do not erase its journal to make an uncertain VM disappear from accounting. Unpublished captures are not restorable unless an authenticated READY record exists.
 
+Set `RUST_LOG=dabblebox_runtime=debug` on a host to time jail setup, VMM API socket readiness, boot or restore, and guest admission in microseconds. Guest admission uses the remaining startup deadline. The host checks the identity and release acknowledgements before it opens the guest proxy.
+
 For a prepared disposable test host, `tools/runtime-smoke.py` starts both services itself and exercises actual warm/cold restore, private writes and differential publication. Stop installed services first because the local example ports and host root have one owner. See [validation](validation.md).
