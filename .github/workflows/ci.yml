@@ -27,8 +27,8 @@ jobs:
         run: cargo test --locked -p dabblebox-core --test contracts
       - name: Check storage integrity
         run: cargo test --locked -p dabblebox-storage --test integrity
-      - name: Check bounded process and framing I/O
-        run: cargo test --locked -p dabblebox-runtime --test io
+      - name: Check bounded I/O and guest admission
+        run: cargo test --locked -p dabblebox-runtime --test io --test guest_admission
       - name: Check persistent reservations and placement
         run: cargo test --locked -p dabblebox-control --test reservations
       - name: Check HTTP admission and deadlines

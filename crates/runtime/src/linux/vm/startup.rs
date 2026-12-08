@@ -9,16 +9,11 @@ use crate::{
         proxy::ProxyService,
         ublk::BlockDevice,
     },
-    unix_ms,
 };
-use dabblebox_core::{
-    policy::EgressPolicy,
-    protocol::{GuestOperation, GuestReply, Identity},
-};
+use dabblebox_core::policy::EgressPolicy;
 use dabblebox_storage::resolver::ArtifactReader;
 use std::{process::Stdio, sync::Arc, time::Duration};
-use tokio::process::Command;
-use uuid::Uuid;
+use tokio::{process::Command, time::Instant};
 impl VirtualMachine {
     pub(super) async fn prepare(
         &mut self,
@@ -27,6 +22,7 @@ impl VirtualMachine {
         uid: u32,
         catalog: Arc<LayerCatalog>,
     ) -> Result<()> {
+        let start = Instant::now();
         tokio::fs::create_dir_all(
             self.jail
                 .parent()
@@ -219,6 +215,7 @@ impl VirtualMachine {
                 Ok(())
             });
         }
+        let jail_ready = Instant::now();
         let mut process = command.spawn()?;
         let stdout = process.stdout.take().ok_or(RuntimeError::Worker)?;
         let stderr = process.stderr.take().ok_or(RuntimeError::Worker)?;
@@ -231,7 +228,8 @@ impl VirtualMachine {
                 .join(format!("{}.log", self.id)),
         ));
         self.process = Some(process);
-        let until = tokio::time::Instant::now() + deadline;
+        let until = Instant::now() + deadline;
+        let mut socket_poll = Duration::from_millis(1);
         while !tokio::fs::try_exists(self.jail.join("api.socket")).await? {
             if self
                 .process
@@ -244,11 +242,13 @@ impl VirtualMachine {
                     "jailer exited before the API was ready".into(),
                 ));
             }
-            if tokio::time::Instant::now() >= until {
+            if Instant::now() >= until {
                 return Err(RuntimeError::Deadline);
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::time::sleep_until((Instant::now() + socket_poll).min(until)).await;
+            socket_poll = (socket_poll * 2).min(Duration::from_millis(20));
         }
+        let socket_ready = Instant::now();
         let version = self.vmm.version().await?;
         if version.trim_start_matches('v')
             != self
@@ -287,62 +287,21 @@ impl VirtualMachine {
                 .await?;
             self.vmm.start().await?;
         }
-        let mut entropy = vec![0; 32];
-        getrandom::fill(&mut entropy)
-            .map_err(|_| RuntimeError::Configuration("host entropy unavailable".into()))?;
-        let mut identity = Identity {
-            sandbox: self.id,
-            generation: self.generation,
-            machine_id: Uuid::new_v4(),
-            unix_ms: unix_ms()?,
-            entropy,
-        };
-        loop {
-            identity.unix_ms = unix_ms()?;
-            match self
-                .guest
-                .request(
-                    GuestOperation::Reidentify {
-                        identity: identity.clone(),
-                    },
-                    Duration::from_secs(2),
-                )
-                .await
-            {
-                Ok(GuestReply::Acknowledged) => break,
-                Ok(_) => {
-                    return Err(RuntimeError::Protocol(
-                        "unexpected restore handshake reply".into(),
-                    ));
-                }
-                Err(RuntimeError::Io(error))
-                    if matches!(
-                        error.kind(),
-                        std::io::ErrorKind::ConnectionRefused
-                            | std::io::ErrorKind::ConnectionReset
-                            | std::io::ErrorKind::NotFound
-                            | std::io::ErrorKind::BrokenPipe
-                    ) => {}
-                Err(RuntimeError::Protocol(message))
-                    if message == "vsock connection was not accepted" => {}
-                Err(error) => return Err(error),
-            }
-            if tokio::time::Instant::now() >= until {
-                return Err(RuntimeError::Deadline);
-            }
-            self.check_health()?;
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        self.guest
-            .request(
-                GuestOperation::Release {
-                    sandbox: self.id,
-                    generation: self.generation,
-                },
-                deadline,
-            )
+        let vm_running = Instant::now();
+        let guest = self.guest.clone();
+        guest
+            .admit(self.id, self.generation, until, || self.check_health())
             .await?;
         self.proxy.as_ref().ok_or(RuntimeError::Worker)?.open();
+        tracing::debug!(
+            sandbox = %self.id,
+            restoring,
+            jail_setup_us = (jail_ready - start).as_micros() as u64,
+            vmm_socket_us = (socket_ready - jail_ready).as_micros() as u64,
+            vmm_start_us = (vm_running - socket_ready).as_micros() as u64,
+            guest_admission_us = vm_running.elapsed().as_micros() as u64,
+            "sandbox host startup timings"
+        );
         Ok(())
     }
 }
