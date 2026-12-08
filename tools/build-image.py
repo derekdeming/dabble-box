@@ -97,14 +97,14 @@ def package_cleanup(root: Path) -> None:
     (root / "etc/machine-id").write_text("")
 
 
-def repository_layer(source: Path, destination: Path) -> None:
+def repository_layer(source: Path, destination: Path, uid: int, gid: int) -> None:
     target = destination / "workspace"
     shutil.copytree(source, target, symlinks=True)
-    os.chown(target, 1000, 1000)
+    os.chown(target, uid, gid)
     for path in target.rglob("*"):
         if not (path.is_file() or path.is_dir() or path.is_symlink()):
             raise ValueError(f"Repository layer contains a special file: {path}")
-        os.chown(path, 1000, 1000, follow_symlinks=False)
+        os.chown(path, uid, gid, follow_symlinks=False)
 
 
 def main() -> None:
@@ -140,7 +140,7 @@ def main() -> None:
         directory.mkdir()
     arch = {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()]
     mirror = "https://archive.ubuntu.com/ubuntu" if arch == "amd64" else "https://ports.ubuntu.com/ubuntu-ports"
-    run("debootstrap", f"--arch={arch}", "--variant=minbase", "--include=iproute2,ca-certificates,util-linux", "noble", base, mirror)
+    run("debootstrap", f"--arch={arch}", "--variant=minbase", "--include=iproute2,ca-certificates,util-linux,passwd", "noble", base, mirror)
     (base / "etc/dabblebox").mkdir()
     shutil.copy2(args.guest_binary, base / "sbin/dabblebox-init")
     shutil.copy2(args.guest_config, base / "etc/dabblebox/guest.toml")
@@ -148,8 +148,11 @@ def main() -> None:
     (base / "usr/sbin/policy-rc.d").chmod(0o755)
     for directory in ["workspace", "home/sandbox", "tmp"]:
         (base / directory).mkdir(parents=True, exist_ok=True)
-    os.chown(base / "workspace", 1000, 1000)
-    os.chown(base / "home/sandbox", 1000, 1000)
+    uid, gid = config["workload_uid"], config["workload_gid"]
+    run("chroot", base, "groupadd", "--gid", str(gid), "sandbox")
+    run("chroot", base, "useradd", "--uid", str(uid), "--gid", str(gid), "--home-dir", "/home/sandbox", "--shell", "/bin/sh", "--no-create-home", "sandbox")
+    os.chown(base / "workspace", uid, gid)
+    os.chown(base / "home/sandbox", uid, gid)
     (base / "tmp").chmod(0o1777)
     security = "https://security.ubuntu.com/ubuntu" if arch == "amd64" else mirror
     sources = [f"deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] {origin} {suite} main universe" for origin, suite in [(mirror, "noble"), (mirror, "noble-updates"), (security, "noble-security")]]
@@ -167,8 +170,8 @@ def main() -> None:
     versions = run("chroot", expanded, "dpkg-query", "--show", "--showformat=${Package}\t${Version}\n")
     package_cleanup(expanded)
     difference(base, expanded, tools)
-    repository_layer(args.repository, repository)
-    repository_layer(args.changes, changes)
+    repository_layer(args.repository, repository, uid, gid)
+    repository_layer(args.changes, changes, uid, gid)
     layers = []
     hashes = {}
     for name, tree in [("base", base), ("tools", tools), ("repository", repository), ("changes", changes)]:

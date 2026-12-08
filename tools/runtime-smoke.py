@@ -107,7 +107,8 @@ def main() -> None:
         control.execute(children[1]["id"], "test ! -e /workspace/result")
         report["checks"].append("writable disks remain independent")
         control.execute(children[0]["id"], "/sbin/ip -j link show | python3 -c 'import json,sys; assert [x[\"ifname\"] for x in json.load(sys.stdin)] == [\"lo\"]'")
-        report["checks"].append("Python runs inside the layered guest and only loopback exists")
+        control.execute(children[0]["id"], "node -e \"if (require('os').userInfo().username !== 'sandbox') process.exit(1)\"")
+        report["checks"].append("Python and Node run with a named non-root user; only loopback exists")
         for child in children:
             control.request("DELETE", f"/v1/sandboxes/{child['id']}")
         host.request("DELETE", f"/v1/sandboxes/{seed['sandbox']}")

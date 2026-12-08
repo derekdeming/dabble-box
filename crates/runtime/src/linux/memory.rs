@@ -210,22 +210,6 @@ fn validate_regions(regions: &[Region], bytes: u64) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{Region, validate_regions};
-
-    #[test]
-    fn pinned_firecracker_wire_fields_are_bytes_and_must_agree()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let payload = br#"[{"base_host_virt_addr":4096,"size":8192,"offset":0,"page_size":4096,"page_size_kib":4096}]"#;
-        let mut regions: Vec<Region> = serde_json::from_slice(payload)?;
-        validate_regions(&regions, 8192)?;
-        regions[0].page_size_kib = 4;
-        assert!(validate_regions(&regions, 8192).is_err());
-        Ok(())
-    }
-}
-
 async fn receive_descriptor(stream: &UnixStream) -> Result<(Uffd, Vec<Region>)> {
     let mut payload = Vec::new();
     let mut received: Option<OwnedFd> = None;
@@ -298,5 +282,21 @@ async fn receive_descriptor(stream: &UnixStream) -> Result<(Uffd, Vec<Region>)> 
             Err(error) if error.is_eof() => continue,
             Err(error) => return Err(error.into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Region, validate_regions};
+
+    #[test]
+    fn pinned_firecracker_wire_fields_are_bytes_and_must_agree()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let payload = br#"[{"base_host_virt_addr":4096,"size":8192,"offset":0,"page_size":4096,"page_size_kib":4096}]"#;
+        let mut regions: Vec<Region> = serde_json::from_slice(payload)?;
+        validate_regions(&regions, 8192)?;
+        regions[0].page_size_kib = 4;
+        assert!(validate_regions(&regions, 8192).is_err());
+        Ok(())
     }
 }

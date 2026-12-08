@@ -61,6 +61,8 @@ pub async fn command(
         .env_clear()
         .env("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
         .env("HOME", "/home/sandbox")
+        .env("USER", "sandbox")
+        .env("LOGNAME", "sandbox")
         .envs(&request.env)
         .env("HTTP_PROXY", "http://127.0.0.1:18080")
         .env("HTTPS_PROXY", "http://127.0.0.1:18080")
