@@ -257,7 +257,11 @@ impl Database {
                 .await
                 .map_err(|_| Error::Worker)?;
             candidates = remaining;
-            let placement = placement?;
+            let placement = match placement {
+                Ok(placement) => placement,
+                Err(dabblebox_core::ContractError::Capacity(_)) => break,
+                Err(error) => return Err(error.into()),
+            };
             let report = candidates
                 .iter()
                 .find(|(report, _)| report.id == placement.host)
@@ -308,7 +312,12 @@ impl Database {
                 endpoint: report.endpoint.clone(),
             });
         }
-        Err(Error::Capacity)
+        // Another create can claim the last slot for this same ID after our first lookup.
+        match self.assignment(request.id).await {
+            Ok(existing) => same_request(existing, &request),
+            Err(Error::NotFound) => Err(Error::Capacity),
+            Err(error) => Err(error),
+        }
     }
     pub async fn update(&self, view: &SandboxView) -> Result<()> {
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
