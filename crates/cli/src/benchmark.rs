@@ -89,19 +89,28 @@ pub async fn run(
                 if let Err(error) = result {
                     sample.error = Some(error.to_string());
                 }
-                if let Err(error) = client
-                    .request::<(), SandboxView>(
-                        reqwest::Method::DELETE,
-                        &format!("/v1/sandboxes/{}", request.id),
-                        None,
-                        Uuid::new_v4(),
-                    )
-                    .await
-                {
-                    sample.cleanup_error = Some(error.to_string());
-                }
                 sample
             }
+        })
+        .buffer_unordered(concurrency)
+        .collect::<Vec<_>>()
+        .await;
+    // Keep the entire burst allocated until every attempt is interactive or has
+    // failed. Earlier cleanup would change the capacity seen by later requests.
+    let samples = stream::iter(samples)
+        .map(|mut sample| async move {
+            if let Err(error) = client
+                .request::<(), SandboxView>(
+                    reqwest::Method::DELETE,
+                    &format!("/v1/sandboxes/{}", sample.sandbox),
+                    None,
+                    Uuid::new_v4(),
+                )
+                .await
+            {
+                sample.cleanup_error = Some(error.to_string());
+            }
+            sample
         })
         .buffer_unordered(concurrency)
         .collect::<Vec<_>>()

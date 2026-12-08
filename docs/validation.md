@@ -45,7 +45,7 @@ dabblebox --config client.toml benchmark --tenant default \
   --label warm-single-host --output burst.json
 ```
 
-The report records each request's start offset, API-to-ready latency, API-to-first-successful-command latency, errors and cleanup errors. The initial command is `/bin/true` in the guest workspace. Timings include the client, API and network path. The CLI records failures and returns unsuccessfully when any create, first command or cleanup fails. Sandbox IDs remain available for investigation; TTLs are a second bound on uncertain creates, not evidence that cleanup occurred.
+Sandboxes stay allocated until every attempt reaches its first guest command or fails; cleanup follows the measured burst. The report records each request's start offset, API-to-ready latency, API-to-first-successful-command latency, errors and cleanup errors. The initial command is `/bin/true` in the guest workspace. Timings include the client, API and network path. The CLI records failures and returns unsuccessfully when any create, first command or cleanup fails. Sandbox IDs remain available for investigation; TTLs are a second bound on uncertain creates, not evidence that cleanup occurred.
 
 Compare cold and warm runs with the same snapshot, client location, host resources, occupancy and concurrency. Record host CPU/RAM/kernel, filesystem, VMM/kernel hashes, object-store region, network distance and cache state. Report median, p95, p99 and failure count across repeated runs, including total time until all successful sandboxes are interactive. A median alone hides the tail. The report does not fabricate a bar at the reference system’s latency.
 
