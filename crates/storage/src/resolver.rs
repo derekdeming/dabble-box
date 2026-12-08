@@ -146,12 +146,16 @@ impl ChunkResolver {
         tenant: &TenantId,
         plaintext: Bytes,
     ) -> Result<dabblebox_core::manifest::Chunk> {
-        let _permit = self
-            .requests
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| StorageError::Busy)?;
+        if self.closed.load(Ordering::Acquire) {
+            return Err(StorageError::Worker);
+        }
         tokio::time::timeout(self.deadline, async {
+            let _permit = self
+                .requests
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|_| StorageError::Worker)?;
             let count = plaintext.len();
             let key = self.keys.tenant(tenant)?;
             let (id, encoded) = self
@@ -211,6 +215,9 @@ impl ChunkResolver {
     }
 
     pub async fn get_chunk(&self, tenant: &TenantId, id: ChunkId) -> Result<Bytes> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(StorageError::Worker);
+        }
         let key = ChunkKey {
             tenant: tenant.clone(),
             id,
@@ -221,8 +228,9 @@ impl ChunkResolver {
                 let _permit = self
                     .requests
                     .clone()
-                    .try_acquire_owned()
-                    .map_err(|_| StorageError::Busy)?;
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| StorageError::Worker)?;
                 let (encoded, source) = self.fetch_encoded(&key).await?;
                 let plaintext = self.decode(tenant, id, encoded.clone()).await?;
                 if source != "disk" {

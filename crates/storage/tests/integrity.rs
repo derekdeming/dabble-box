@@ -37,6 +37,41 @@ async fn resolver(directory: &std::path::Path, durable: Backend, key: u8) -> Arc
     )
 }
 
+#[tokio::test]
+async fn a_bounded_burst_waits_for_storage_slots_without_turning_load_into_data_loss() {
+    let directory = tempfile::tempdir().unwrap();
+    let backend = Backend::from_config(
+        &BackendConfig::Directory {
+            path: directory.path().join("objects"),
+        },
+        Duration::from_secs(10),
+    )
+    .await
+    .unwrap();
+    let store = resolver(directory.path(), backend, 4).await;
+    let mut work = tokio::task::JoinSet::new();
+    // More producers than the resolver's four active fetch slots. Each operation
+    // still has the resolver's end-to-end deadline while it waits for admission.
+    for value in 0..16_u8 {
+        let store = store.clone();
+        work.spawn(async move {
+            let tenant = "burst".parse().unwrap();
+            let chunk = store
+                .put_chunk(&tenant, Bytes::from(vec![value; 10000]))
+                .await
+                .unwrap();
+            assert_eq!(
+                store.get_chunk(&tenant, chunk.id).await.unwrap(),
+                vec![value; 10000]
+            );
+        });
+    }
+    while let Some(result) = work.join_next().await {
+        result.unwrap();
+    }
+    store.shutdown().await;
+}
+
 #[test]
 fn encryption_is_deterministic_tenant_scoped_and_authenticated() {
     let root = RootKey::new([7; 32]);

@@ -31,8 +31,6 @@ pub enum StorageError {
     Conflict,
     #[error("storage operation exceeded its deadline")]
     Deadline,
-    #[error("storage concurrency limit reached")]
-    Busy,
     #[error("storage worker stopped")]
     Worker,
     #[error("invalid storage configuration: {0}")]
