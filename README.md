@@ -32,6 +32,8 @@ flowchart LR
 
 ## Start here
 
+The [plans and research archive](docs/planning/README.md) contains the project brief, architecture research, original eight design diagrams, public host/funding notes and current implementation roadmap.
+
 1. Read the [architecture and design mapping](docs/architecture.md).
 2. Follow the [Linux setup guide](docs/operations.md). A host needs KVM, userfaultfd, ublk, FUSE, cgroup v2 and a reflink-capable filesystem. The Mac can build the CLI and run portable checks; it cannot execute Firecracker.
 3. Use the [API and CLI guide](docs/api.md) to seed, create, execute, snapshot, fork and delete.
