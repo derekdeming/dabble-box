@@ -149,13 +149,13 @@ impl Agent {
         mut receiver: mpsc::Receiver<Envelope>,
         stop: CancellationToken,
     ) -> Result<()> {
-        let mut jobs = JoinSet::new();
+        let mut jobs: JoinSet<(oneshot::Sender<GuestReply>, GuestReply)> = JoinSet::new();
         let mut health = tokio::time::interval(Duration::from_secs(1));
         loop {
             tokio::select! {
                 _=stop.cancelled()=>break,
-                Some(result)=jobs.join_next(),if !jobs.is_empty()=>{if result.is_err(){self.poisoned=true;self.gate.close();}},
-                _=health.tick()=>{if let Err(error)=self.services.health(){tracing::error!(error=%error,"warm service failure");self.poisoned=true;self.gate.close();}},
+                Some(result)=jobs.join_next(),if !jobs.is_empty()=>{match result {Ok((sender, reply))=>{let _=sender.send(reply);},Err(_)=>{self.poisoned=true;self.gate.close();break;}}},
+                _=health.tick()=>{if let Err(error)=self.services.health(){tracing::error!(error=%error,"warm service failure");self.poisoned=true;self.gate.close();break;}},
                 message=receiver.recv()=>{
                     let Some(message)=message else {break;};
                     if message.cancel.is_cancelled(){continue;}
@@ -167,9 +167,8 @@ impl Agent {
                             else {None};
                         if let Some(problem)=problem {let _=message.reply.send(GuestReply::Error {code:"conflict".into(),message:problem.into()});continue;}
                         if let Err(error)=request.validate(){let _=message.reply.send(error_reply(error.into()));continue;}
-                        self.consumed.insert(message.request.request_id);let config=self.config.clone();
+                        self.consumed.insert(message.request.request_id);let config=self.config.clone();let request=request.clone();
                         jobs.spawn(async move {
-                            let GuestOperation::Execute {request}=message.request.operation else{return;};
                             let outcome=async {
                                 let group=ProcessGroup::create(message.request.request_id,config.maximum_processes).await?;
                                 let outcome=match workloads::command(&request,&config,Some(&group)).await {
@@ -178,18 +177,24 @@ impl Agent {
                                 };
                                 group.cleanup().await?;outcome
                             }.await;
-                            let reply=match outcome {Ok(output)=>GuestReply::Execution {output},Err(error)=>error_reply(error)};let _=message.reply.send(reply);
+                            let reply=match outcome {Ok(output)=>GuestReply::Execution {output},Err(error)=>error_reply(error)};(message.reply,reply)
                         });
                         continue;
                     }
                     let active=jobs.len();let reply=match self.apply(message.request.operation,active).await {Ok(reply)=>reply,Err(error)=>{tracing::warn!(error=%error,"guest operation rejected");error_reply(error)}};
                     let _=message.reply.send(reply);
+                    if self.poisoned { break; }
                 }
             }
         }
         jobs.abort_all();
         while jobs.join_next().await.is_some() {}
         self.services.shutdown().await?;
+        if self.poisoned {
+            return Err(RuntimeError::Protocol(
+                "guest lifecycle became uncertain".into(),
+            ));
+        }
         Ok(())
     }
     async fn apply(&mut self, operation: GuestOperation, active: usize) -> Result<GuestReply> {
@@ -271,7 +276,10 @@ impl Agent {
                         "snapshot continuation identity mismatch".into(),
                     ));
                 }
-                self.services.continue_original(&self.config).await?;
+                if let Err(error) = self.services.continue_original(&self.config).await {
+                    self.poisoned = true;
+                    return Err(error);
+                }
                 let identity = self
                     .identity
                     .as_ref()

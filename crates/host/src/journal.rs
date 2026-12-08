@@ -17,7 +17,6 @@ pub struct Record {
     pub request: CreateSandbox,
     pub view: SandboxView,
     pub uid: u32,
-    pub resources_released: bool,
     pub seed_image: Option<String>,
 }
 pub struct Journal {
@@ -31,26 +30,7 @@ impl Journal {
     }
     pub async fn write(&self, record: &Record) -> Result<()> {
         let target = self.root.join(format!("{}.json", record.view.id));
-        let temporary = self.root.join(format!(
-            "{}.{}.partial",
-            record.view.id,
-            uuid::Uuid::new_v4()
-        ));
-        let data = serde_json::to_vec(record)?;
-        let mut file = tokio::fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&temporary)
-            .await?;
-        file.write_all(&data).await?;
-        file.sync_all().await?;
-        drop(file);
-        tokio::fs::rename(&temporary, &target).await?;
-        let root = self.root.clone();
-        tokio::task::spawn_blocking(move || std::fs::File::open(root)?.sync_all())
-            .await
-            .map_err(|_| RuntimeError::Worker)??;
-        Ok(())
+        save_value(&target, record).await
     }
     pub async fn read_all(&self, maximum: usize) -> Result<Vec<Record>> {
         let mut directory = tokio::fs::read_dir(&self.root).await?;
@@ -146,5 +126,26 @@ pub async fn discard_uncertain(config: &VmConfig, record: &Record) -> Result<()>
     if tokio::fs::try_exists(&jail).await? {
         tokio::fs::remove_dir_all(jail.parent().ok_or(RuntimeError::Worker)?).await?;
     }
+    Ok(())
+}
+
+/// Atomic replacement, including directory durability, shared by records and snapshot jobs.
+pub async fn save_value(path: &Path, value: &impl Serialize) -> Result<()> {
+    let root = path.parent().ok_or(RuntimeError::Worker)?;
+    let temporary = root.join(format!("{}.partial", uuid::Uuid::new_v4()));
+    let data = serde_json::to_vec(value)?;
+    let mut file = tokio::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&temporary)
+        .await?;
+    file.write_all(&data).await?;
+    file.sync_all().await?;
+    drop(file);
+    tokio::fs::rename(&temporary, path).await?;
+    let root = root.to_owned();
+    tokio::task::spawn_blocking(move || std::fs::File::open(root)?.sync_all())
+        .await
+        .map_err(|_| RuntimeError::Worker)??;
     Ok(())
 }

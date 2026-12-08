@@ -213,7 +213,9 @@ pub struct SandboxView {
     pub state: SandboxState,
     pub generation: u64,
     pub expires_unix_ms: u64,
+    pub revision: u64,
     pub failure: Option<String>,
+    pub resources_released: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -252,9 +254,11 @@ pub enum SnapshotStatus {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SnapshotJob {
+    pub version: u32,
     pub id: SnapshotId,
     pub tenant: TenantId,
     pub sandbox: SandboxId,
+    pub kind: SnapshotKind,
     pub status: SnapshotStatus,
     pub error: Option<String>,
 }

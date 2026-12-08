@@ -48,3 +48,13 @@ impl From<object_store::Error> for StorageError {
         Self::Object(error)
     }
 }
+
+impl StorageError {
+    pub fn is_not_found(&self) -> bool {
+        match self {
+            Self::NotFound => true,
+            Self::Shared(error) => error.is_not_found(),
+            _ => false,
+        }
+    }
+}

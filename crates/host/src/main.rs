@@ -9,6 +9,8 @@ mod http;
 mod journal;
 #[cfg(target_os = "linux")]
 mod manager;
+#[cfg(target_os = "linux")]
+mod ownership;
 
 #[derive(Parser)]
 #[command(version, about = "dabbleBox Linux host daemon")]

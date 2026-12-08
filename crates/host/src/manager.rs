@@ -1,6 +1,6 @@
 use crate::{
     actor::{self, Handle, VmCommand},
-    journal::{Journal, Record, discard_uncertain},
+    journal::{Journal, Record, discard_uncertain, save_value},
 };
 use dabblebox_core::{
     SandboxId, SnapshotId, TenantId,
@@ -49,6 +49,7 @@ pub struct Manager {
     jobs: Mutex<BTreeMap<(TenantId, SnapshotId), SnapshotJob>>,
     warm: Mutex<BTreeMap<(TenantId, SnapshotId), PathBuf>>,
     boot_id: Uuid,
+    boot_generation: u64,
     sequence: AtomicU64,
 }
 struct State {
@@ -56,6 +57,10 @@ struct State {
     active: BTreeMap<SandboxId, Handle>,
     available: Capacity,
     uids: BTreeSet<u32>,
+}
+enum Reservation {
+    Existing(SandboxView),
+    New(Record),
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -77,6 +82,7 @@ impl Manager {
         repository: SnapshotRepository,
         catalog: Arc<LayerCatalog>,
         stop: CancellationToken,
+        boot_generation: u64,
     ) -> Result<Arc<Self>> {
         if config.maximum_records < config.maximum_sandboxes
             || config.maximum_records > 1_000_000
@@ -91,9 +97,14 @@ impl Manager {
         let journal = Journal::open(&config.runtime.root).await?;
         let mut records = BTreeMap::new();
         for mut record in journal.read_all(config.maximum_records).await? {
-            if !record.resources_released {
+            if !record.view.resources_released {
                 discard_uncertain(&config.runtime, &record).await?;
-                record.resources_released = true;
+                record.view.resources_released = true;
+                record.view.revision = record
+                    .view
+                    .revision
+                    .checked_add(1)
+                    .ok_or(RuntimeError::Worker)?;
                 record.view.state = SandboxState::Failed;
                 record.view.failure = Some("host restarted; uncertain VM discarded".into());
                 journal.write(&record).await?;
@@ -101,6 +112,57 @@ impl Manager {
             records.insert(record.view.id, record);
         }
         tokio::fs::create_dir_all(config.runtime.root.join("jobs")).await?;
+        let mut jobs = BTreeMap::new();
+        let mut directory = tokio::fs::read_dir(config.runtime.root.join("jobs")).await?;
+        while let Some(entry) = directory.next_entry().await? {
+            let path = entry.path();
+            if !entry.file_type().await?.is_file() {
+                return Err(RuntimeError::Configuration(
+                    "invalid snapshot job entry".into(),
+                ));
+            }
+            if path
+                .extension()
+                .is_some_and(|extension| extension == "partial")
+            {
+                tokio::fs::remove_file(path).await?;
+                continue;
+            }
+            if entry.metadata().await?.len() > 64 * 1024
+                || jobs.len() >= config.maximum_snapshot_jobs
+            {
+                return Err(RuntimeError::Configuration(
+                    "snapshot jobs exceed limits".into(),
+                ));
+            }
+            let mut job: SnapshotJob = serde_json::from_slice(&tokio::fs::read(&path).await?)?;
+            if job.version != 1
+                || entry.file_name().to_str() != Some(&format!("{}-{}.json", job.tenant, job.id))
+            {
+                return Err(RuntimeError::Configuration(
+                    "snapshot job identity or format mismatch".into(),
+                ));
+            }
+            if matches!(
+                job.status,
+                SnapshotStatus::Capturing | SnapshotStatus::Publishing
+            ) {
+                match repository.load(&job.tenant, job.id).await {
+                    Ok(_) => {
+                        job.status = SnapshotStatus::Ready;
+                        job.error = None;
+                    }
+                    Err(error) if error.is_not_found() => {
+                        job.status = SnapshotStatus::Failed;
+                        job.error =
+                            Some("host restarted before snapshot publication completed".into());
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+                save_value(&path, &job).await?;
+            }
+            jobs.insert((job.tenant.clone(), job.id), job);
+        }
         let uids = (config.runtime.uid_start
             ..config.runtime.uid_start + config.maximum_sandboxes as u32)
             .collect();
@@ -120,9 +182,10 @@ impl Manager {
                 available,
                 uids,
             }),
-            jobs: Mutex::new(BTreeMap::new()),
+            jobs: Mutex::new(jobs),
             warm: Mutex::new(BTreeMap::new()),
             boot_id: Uuid::new_v4(),
+            boot_generation,
             sequence: AtomicU64::new(0),
         }))
     }
@@ -257,15 +320,17 @@ impl Manager {
                 SandboxState::Restoring
             },
             generation: 1,
+            revision: 1,
             expires_unix_ms: unix_ms()?
                 .checked_add(request.lifetime_seconds * 1000)
                 .ok_or(RuntimeError::Worker)?,
             failure: None,
+            resources_released: false,
         };
         let (sender, receiver) = mpsc::channel(32);
         let (views, current) = watch::channel(view.clone());
         let handle = Handle { sender, current };
-        let record = {
+        let reservation = {
             let mut state = self.state.lock().map_err(|_| RuntimeError::Worker)?;
             if let Some(record) = state.records.get(&request.id) {
                 if record.request != request || record.seed_image != seed_image {
@@ -273,39 +338,50 @@ impl Manager {
                         "sandbox identity conflict".into(),
                     ));
                 }
-                let existing = record.view.clone();
-                drop(state);
-                return self.wait_existing(request.id, existing).await;
+                Reservation::Existing(record.view.clone())
+            } else {
+                if state.records.len() >= self.config.maximum_records || state.uids.is_empty() {
+                    return Err(RuntimeError::Configuration(
+                        "host identity capacity reached".into(),
+                    ));
+                }
+                state.available.reserve(request.resources)?;
+                let uid = state.uids.pop_first().ok_or(RuntimeError::Worker)?;
+                let record = Record {
+                    version: 1,
+                    request: request.clone(),
+                    view,
+                    uid,
+                    seed_image,
+                };
+                state.records.insert(request.id, record.clone());
+                state.active.insert(request.id, handle.clone());
+                Reservation::New(record)
             }
-            if state.records.len() >= self.config.maximum_records || state.uids.is_empty() {
-                return Err(RuntimeError::Configuration(
-                    "host identity capacity reached".into(),
-                ));
-            }
-            state.available.reserve(request.resources)?;
-            let uid = state.uids.pop_first().ok_or(RuntimeError::Worker)?;
-            let record = Record {
-                version: 1,
-                request: request.clone(),
-                view,
-                uid,
-                resources_released: false,
-                seed_image,
-            };
-            state.records.insert(request.id, record.clone());
-            state.active.insert(request.id, handle.clone());
-            record
         };
-        if let Err(error) = self.journal.write(&record).await {
-            let mut state = self.state.lock().map_err(|_| RuntimeError::Worker)?;
-            state.available.release(request.resources)?;
-            state.uids.insert(record.uid);
-            state.active.remove(&request.id);
-            state.records.remove(&request.id);
-            return Err(error);
-        }
+        let record = match reservation {
+            Reservation::Existing(view) => return self.wait_existing(request.id, view).await,
+            Reservation::New(record) => record,
+        };
         let manager = self.clone();
         self.tasks.spawn(async move {
+            if let Err(error) = manager.journal.write(&record).await {
+                tracing::error!(error=%error,"launch journal failed before VM mutation");
+                if let Ok(mut state) = manager.state.lock() {
+                    if let Err(error) = state.available.release(record.request.resources) {
+                        tracing::error!(error=%error,"reservation rollback failed");
+                    }
+                    state.uids.insert(record.uid);
+                    state.active.remove(&record.view.id);
+                    state.records.remove(&record.view.id);
+                }
+                let mut failed = record.view;
+                failed.state = SandboxState::Failed;
+                failed.failure = Some("launch journal failed".into());
+                failed.resources_released = true;
+                let _ = views.send(failed);
+                return;
+            }
             actor::run(manager, record, source, receiver, views).await;
         });
         handle
@@ -354,7 +430,12 @@ impl Manager {
         };
         Ok(SandboxPage { items, next })
     }
-    pub async fn update(&self, record: &Record) -> Result<()> {
+    pub async fn update(&self, record: &mut Record) -> Result<()> {
+        record.view.revision = record
+            .view
+            .revision
+            .checked_add(1)
+            .ok_or(RuntimeError::Worker)?;
         self.journal.write(record).await?;
         self.state
             .lock()
@@ -363,8 +444,13 @@ impl Manager {
             .insert(record.view.id, record.clone());
         Ok(())
     }
-    pub async fn finished(&self, mut record: Record, cleanup: bool) -> Result<()> {
-        record.resources_released = cleanup;
+    pub async fn finished(&self, record: &mut Record, cleanup: bool) -> Result<()> {
+        record.view.resources_released = cleanup;
+        record.view.revision = record
+            .view
+            .revision
+            .checked_add(1)
+            .ok_or(RuntimeError::Worker)?;
         self.journal.write(&record).await?;
         let mut state = self.state.lock().map_err(|_| RuntimeError::Worker)?;
         if cleanup {
@@ -372,7 +458,7 @@ impl Manager {
             state.uids.insert(record.uid);
             state.active.remove(&record.view.id);
         }
-        state.records.insert(record.view.id, record);
+        state.records.insert(record.view.id, record.clone());
         Ok(())
     }
     pub async fn delete(&self, id: SandboxId) -> Result<SandboxView> {
@@ -390,16 +476,13 @@ impl Manager {
             .get(&id)
             .cloned()
             .ok_or_else(|| RuntimeError::Configuration("sandbox not found".into()))?;
-        if record.resources_released {
+        if record.view.resources_released {
             return Ok(record.view);
         }
-        discard_uncertain(&self.config.runtime, &record).await?;
-        let mut record = record;
-        record.view.state = SandboxState::Stopped;
-        record.view.failure = None;
-        let view = record.view.clone();
-        self.finished(record, true).await?;
-        Ok(view)
+        Err(RuntimeError::Configuration(
+            "sandbox cleanup is unconfirmed; restart the host to reconcile its owned resources"
+                .into(),
+        ))
     }
     pub async fn capture(
         self: &Arc<Self>,
@@ -416,7 +499,7 @@ impl Manager {
         let job = {
             let mut jobs = self.jobs.lock().map_err(|_| RuntimeError::Worker)?;
             if let Some(job) = jobs.get(&key) {
-                if job.sandbox != sandbox {
+                if job.sandbox != sandbox || job.kind != request.kind {
                     return Err(RuntimeError::Configuration(
                         "snapshot identity conflict".into(),
                     ));
@@ -429,6 +512,8 @@ impl Manager {
                 ));
             }
             let job = SnapshotJob {
+                version: 1,
+                kind: request.kind,
                 id: request.id,
                 tenant: view.tenant,
                 sandbox,
@@ -467,9 +552,7 @@ impl Manager {
             .root
             .join("jobs")
             .join(format!("{}-{}.json", job.tenant, job.id));
-        let temporary = path.with_extension("partial");
-        tokio::fs::write(&temporary, serde_json::to_vec(&job)?).await?;
-        tokio::fs::rename(temporary, path).await?;
+        save_value(&path, &job).await?;
         self.jobs
             .lock()
             .map_err(|_| RuntimeError::Worker)?
@@ -498,23 +581,28 @@ impl Manager {
     }
     pub fn report(&self) -> Result<HostReport> {
         let state = self.state.lock().map_err(|_| RuntimeError::Worker)?;
-        let occupied = self
-            .config
-            .capacity
-            .vcpus
-            .saturating_sub(state.available.vcpus);
+        let available = state.available;
+        let allocations = state
+            .records
+            .values()
+            .filter(|record| !record.view.resources_released)
+            .map(|record| record.view.id)
+            .collect();
+        drop(state);
+        let occupied = self.config.capacity.vcpus.saturating_sub(available.vcpus);
         Ok(HostReport {
             id: self.config.host_id,
             endpoint: self.config.advertised_url.clone(),
             platform: self.config.runtime.platform.clone(),
-            available: state.available,
+            available,
             cache: self.repository.chunks.cache_sketch()?,
             fetch_bytes_per_second: self.config.fetch_bytes_per_second,
             busy_penalty_ms: u64::from(occupied)
                 .saturating_mul(self.config.busy_penalty_per_vcpu_ms),
             draining: self.stop.is_cancelled(),
-            allocations: state.active.keys().copied().collect(),
+            allocations,
             boot_id: self.boot_id,
+            boot_generation: self.boot_generation,
             sequence: self.sequence.fetch_add(1, Ordering::Relaxed),
         })
     }
@@ -524,12 +612,11 @@ pub async fn run(config: HostConfig) -> Result<()> {
     config.validate()?;
     require_host_features()?;
     verify_platform(&config.runtime).await?;
-    tokio::fs::create_dir_all(&config.runtime.root).await?;
-    {
-        use std::os::unix::fs::PermissionsExt;
-        tokio::fs::set_permissions(&config.runtime.root, std::fs::Permissions::from_mode(0o700))
-            .await?;
-    }
+    let root = config.runtime.root.clone();
+    let ownership =
+        tokio::task::spawn_blocking(move || crate::ownership::HostOwnership::acquire(&root))
+            .await
+            .map_err(|_| RuntimeError::Worker)??;
     let repository = config.storage.open().await?;
     let layers = LayerMount::start(
         config.runtime.root.join("layers"),
@@ -537,7 +624,14 @@ pub async fn run(config: HostConfig) -> Result<()> {
     )
     .await?;
     let stop = CancellationToken::new();
-    let manager = Manager::new(config, repository, layers.catalog.clone(), stop.clone()).await?;
+    let manager = Manager::new(
+        config,
+        repository,
+        layers.catalog.clone(),
+        stop.clone(),
+        ownership.generation,
+    )
+    .await?;
     let mut heartbeat = if let Some(connection) = &manager.config.control_plane {
         let token = dabblebox_api::Token::load(&connection.token_file)
             .await

@@ -96,7 +96,7 @@ pub async fn run(
             let clean = discard_uncertain(&manager.config.runtime, &record)
                 .await
                 .is_ok();
-            if let Err(error) = manager.finished(record.clone(), clean).await {
+            if let Err(error) = manager.finished(&mut record, clean).await {
                 tracing::error!(error=%error,"failed startup journal update");
             }
             let _ = views.send(record.view);
@@ -104,7 +104,7 @@ pub async fn run(
         }
     };
     record.view.state = SandboxState::Ready;
-    if let Err(error) = manager.update(&record).await {
+    if let Err(error) = manager.update(&mut record).await {
         tracing::error!(error=%error,"ready journal update failed");
         let _ = vm.shutdown().await;
         record.view.state = SandboxState::Failed;
@@ -112,12 +112,13 @@ pub async fn run(
         let clean = discard_uncertain(&manager.config.runtime, &record)
             .await
             .is_ok();
-        let _ = manager.finished(record.clone(), clean).await;
+        let _ = manager.finished(&mut record, clean).await;
         let _ = views.send(record.view);
         return;
     }
     let _ = views.send(record.view.clone());
-    let mut jobs = JoinSet::new();
+    let mut jobs: JoinSet<(oneshot::Sender<Result<GuestReply>>, Result<GuestReply>)> =
+        JoinSet::new();
     let mut health = tokio::time::interval(Duration::from_millis(250));
     let mut stop_reply = None;
     let failure = loop {
@@ -137,10 +138,10 @@ pub async fn run(
                     }
                     VmCommand::Capture(request,reply)=>{
                         if !jobs.is_empty(){let _=reply.send(Err(RuntimeError::Configuration("snapshot requires idle commands and file transfers".into())));continue;}
-                        record.view.state=SandboxState::Quiescing;if let Err(error)=manager.update(&record).await{let _=reply.send(Err(error));break Some("snapshot journal failed".into());}let _=views.send(record.view.clone());
+                        record.view.state=SandboxState::Quiescing;if let Err(error)=manager.update(&mut record).await{let _=reply.send(Err(error));break Some("snapshot journal failed".into());}let _=views.send(record.view.clone());
                         let result=tokio::select! {_=manager.stop.cancelled()=>Err(RuntimeError::Cancelled),result=vm.capture(request)=>result};
                         match result {
-                            Ok(captured)=>{record.view.state=SandboxState::Ready;if let Err(error)=manager.update(&record).await{let _=reply.send(Err(error));break Some("snapshot journal failed".into());}let _=views.send(record.view.clone());let _=reply.send(Ok(captured));}
+                            Ok(captured)=>{record.view.state=SandboxState::Ready;if let Err(error)=manager.update(&mut record).await{let _=reply.send(Err(error));break Some("snapshot journal failed".into());}let _=views.send(record.view.clone());let _=reply.send(Ok(captured));}
                             Err(error)=>{let message=error.to_string();let _=reply.send(Err(error));break Some(message);}
                         }
                     }
@@ -153,7 +154,7 @@ pub async fn run(
     };
     record.view.state = SandboxState::Stopping;
     let _ = views.send(record.view.clone());
-    if let Err(error) = manager.update(&record).await {
+    if let Err(error) = manager.update(&mut record).await {
         tracing::error!(error=%error,"stopping journal update failed");
     }
     jobs.abort_all();
@@ -175,7 +176,7 @@ pub async fn run(
         SandboxState::Stopped
     };
     record.view.failure = failure;
-    if let Err(error) = manager.finished(record.clone(), clean).await {
+    if let Err(error) = manager.finished(&mut record, clean).await {
         tracing::error!(error=%error,"terminal journal update failed");
     }
     let _ = views.send(record.view.clone());

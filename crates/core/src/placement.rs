@@ -114,7 +114,12 @@ pub struct HostReport {
     pub draining: bool,
     pub allocations: Vec<crate::SandboxId>,
     pub boot_id: uuid::Uuid,
+    pub boot_generation: u64,
     pub sequence: u64,
+}
+pub struct PlacementCandidate<'a> {
+    pub host: &'a HostReport,
+    pub available: Capacity,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Placement {
@@ -124,7 +129,7 @@ pub struct Placement {
 }
 
 pub fn choose_host<'a>(
-    hosts: impl IntoIterator<Item = &'a HostReport>,
+    hosts: impl IntoIterator<Item = PlacementCandidate<'a>>,
     snapshot: &SnapshotManifest,
     wanted: Resources,
 ) -> Result<Placement, ContractError> {
@@ -137,10 +142,11 @@ pub fn choose_host<'a>(
         }
     }
     let mut best = None;
-    for host in hosts {
+    for candidate in hosts {
+        let host = candidate.host;
         host.cache.validate()?;
         if host.draining
-            || !host.available.fits(wanted)
+            || !candidate.available.fits(wanted)
             || host.platform != snapshot.platform
             || host.fetch_bytes_per_second == 0
         {

@@ -94,14 +94,20 @@ fn request(service: &Service, argv: Vec<String>, config: &GuestConfig) -> ExecRe
 }
 async fn hook(service: &Service, argv: &[String], config: &GuestConfig) -> Result<()> {
     let request = request(service, argv.to_vec(), config);
-    let command = workloads::command(&request, config, None).await?;
-    let result = run_limited(
-        command,
-        64 * 1024,
-        Duration::from_millis(config.lifecycle_timeout_ms),
-        CancellationToken::new(),
-    )
-    .await?;
+    let group = ProcessGroup::create(Uuid::new_v4(), config.maximum_processes).await?;
+    let outcome = async {
+        let command = workloads::command(&request, config, Some(&group)).await?;
+        run_limited(
+            command,
+            64 * 1024,
+            Duration::from_millis(config.lifecycle_timeout_ms),
+            CancellationToken::new(),
+        )
+        .await
+    }
+    .await;
+    group.cleanup().await?;
+    let result = outcome?;
     if result.exit_code != Some(0) || result.timed_out || result.output_limited {
         return Err(RuntimeError::Child(format!(
             "service {} lifecycle hook failed",
