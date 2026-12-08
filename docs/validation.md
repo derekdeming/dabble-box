@@ -13,6 +13,9 @@ cargo test --locked -p dabblebox-control --test reservations
 cargo test --locked -p dabblebox-api --test admission
 # Linux, including the host feature:
 cargo test --locked -p dabblebox-runtime --test disk
+cargo test --locked -p dabblebox-runtime --lib linux::memory::tests
+cargo test --locked -p dabblebox-runtime --lib linux::ublk::tests
+python3 -m unittest discover -s tools/tests -v
 ```
 
 These exercise restore gates, boundary validation, tenant/authentication checks, exact cross-chunk reads, publication ordering, bounded process I/O, concurrent/idempotent reservations, host fencing, locality and leases, HTTP admission/deadlines, partial disk writes, and sparse memory diffs containing deliberately written zero pages. The Linux disk tests do not require KVM and do not prove ublk or Firecracker device behavior.
@@ -23,7 +26,7 @@ The `Rust checks` workflow compiles the actual Linux host and guest adapters, ru
 
 The manually dispatched `Linux microVM validation` workflow checks for KVM, userfaultfd, ublk and FUSE **before** building. It builds pinned binaries/kernel, constructs a four-layer image, creates a new disposable XFS filesystem image, and runs `tools/runtime-smoke.py`. It never formats an existing host block device. If a required capability is absent, the workflow fails explicitly instead of running a substitute implementation.
 
-The smoke experiment covers golden publication, warm restores, distinct machine IDs and random samples, independent writable disks, Python in the layered guest, loopback-only networking, a cold restore after host restart, and differential disk-state preservation. The workflow prints bounded service logs and a machine-readable report into the job log. `complete: true` and a successful workflow are both required to call the experiment passed. Configuration, keys and snapshot bytes are not printed as evidence.
+The smoke experiment covers golden publication, warm restores, distinct machine IDs and random samples, independent writable disks, Python and Node with a named non-root user, loopback-only networking, CLI file transfers, a cold restore after host restart, differential disk-state preservation and a four-sandbox CLI burst. The restart removes in-memory warm-disk references while retaining the encrypted SSD cache: it validates userfaultfd/ublk demand loading, not an object-store cold-miss benchmark. The workflow prints bounded service logs and machine-readable reports into the job log. `complete: true` and a successful workflow are both required to call the experiment passed. Configuration, keys and snapshot bytes are not printed as evidence.
 
 Run the same script on a prepared dedicated host:
 

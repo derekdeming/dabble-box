@@ -105,6 +105,15 @@ def main() -> None:
         if identities[0].splitlines()[0] == identities[1].splitlines()[0] or identities[0].splitlines()[1] == identities[1].splitlines()[1]:
             raise AssertionError("Fork identities or random streams were duplicated")
         report["checks"].append("warm restores have distinct identities and random samples")
+        source = args.report / "upload.bin"
+        destination = args.report / "download.bin"
+        source.write_bytes(bytes(range(256)) * 128)
+        cli = [str(args.binaries / "dabblebox"), "--config", str(args.config / "client-control.toml")]
+        subprocess.run([*cli, "put", children[0]["id"], str(source), "transfer.bin"], check=True, stdout=subprocess.DEVNULL, timeout=125)
+        subprocess.run([*cli, "get", children[0]["id"], "transfer.bin", str(destination)], check=True, timeout=125)
+        if destination.read_bytes() != source.read_bytes():
+            raise AssertionError("CLI file transfer changed the payload")
+        report["checks"].append("CLI file upload and download preserve exact bytes")
         control.execute(children[0]["id"], "printf child-a > /workspace/result")
         control.execute(children[1]["id"], "test ! -e /workspace/result")
         report["checks"].append("writable disks remain independent")
@@ -128,6 +137,17 @@ def main() -> None:
         report["checks"].append("differential snapshot preserves private writes")
         for child in [cold, restored]:
             host.request("DELETE", f"/v1/sandboxes/{child['id']}")
+        # Establish a freshly captured local disk after restart, then free the
+        # source VM so all four configured slots are available to the burst.
+        warm_seed = {**seed, "sandbox": str(uuid.uuid4()), "snapshot": str(uuid.uuid4())}
+        host.wait_snapshot(host.request("POST", "/v1/seeds", warm_seed))
+        host.request("DELETE", f"/v1/sandboxes/{warm_seed['sandbox']}")
+        registrar = Client(args.config / "client-control.toml")
+        control_config = tomllib.loads((args.config / "control.toml").read_text())
+        registrar.token = Path(control_config["registration_token_file"]).read_text().strip()
+        registrar.request("PUT", "/v1/hosts", host.request("GET", "/v1/host"))
+        subprocess.run([*cli, "benchmark", "--tenant", seed["tenant"], "--snapshot", warm_seed["snapshot"], "--count", "4", "--concurrency", "4", "--label", "warm-four-sandboxes-control-api", "--output", str(args.report / "burst.json")], check=True, stdout=subprocess.DEVNULL, timeout=300)
+        report["checks"].append("four-sandbox CLI burst reaches the first guest command and cleans up")
         report["complete"] = True
     finally:
         try:
