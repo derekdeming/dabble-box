@@ -34,7 +34,9 @@ jobs:
       - name: Check HTTP admission and deadlines
         run: cargo test --locked -p dabblebox-api --test admission
       - name: Check Linux disk and sparse memory contracts
-        run: cargo test --locked -p dabblebox-runtime --test disk
+        run: |
+          cargo test --locked -p dabblebox-runtime --test disk
+          cargo test --locked -p dabblebox-runtime --lib linux::memory::tests
       - name: Check formatting
         run: cargo fmt --all --check
       - name: Lint service and Linux adapter crates

@@ -67,7 +67,7 @@ struct MemoryBackend<'a> {
 struct SnapshotLoad<'a> {
     snapshot_path: &'a str,
     mem_backend: MemoryBackend<'a>,
-    enable_diff_snapshots: bool,
+    track_dirty_pages: bool,
     resume_vm: bool,
 }
 #[derive(Deserialize)]
@@ -222,7 +222,7 @@ impl Firecracker {
                     backend_type: if lazy { "Uffd" } else { "File" },
                     backend_path: memory,
                 },
-                enable_diff_snapshots: true,
+                track_dirty_pages: true,
                 resume_vm: false,
             },
         )

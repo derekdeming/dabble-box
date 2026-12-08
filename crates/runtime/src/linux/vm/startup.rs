@@ -262,13 +262,16 @@ impl VirtualMachine {
             ));
         }
         if restoring {
-            self.vmm
-                .restore(
-                    "/state.snapshot",
-                    if lazy_memory { "/uffd" } else { "/memory" },
-                    lazy_memory,
-                )
-                .await?;
+            let restore = self.vmm.restore(
+                "/state.snapshot",
+                if lazy_memory { "/uffd" } else { "/memory" },
+                lazy_memory,
+            );
+            if let Some(pager) = &self.pager {
+                tokio::select! { result = restore => result?, error = pager.failed() => return Err(error) }
+            } else {
+                restore.await?;
+            }
             self.vmm.resume().await?;
         } else {
             let paths = (0..self.layers.len())

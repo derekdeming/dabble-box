@@ -26,11 +26,15 @@ struct Region {
     size: usize,
     offset: u64,
     page_size: usize,
+    /// Firecracker 1.18 emits both fields. Despite this name, its value is bytes.
+    /// Both are required and checked; this does not accept an alternate wire shape.
+    page_size_kib: usize,
 }
 pub struct MemoryPager {
     pub worker: JoinHandle<Result<()>>,
     pub hot: Arc<Mutex<BTreeSet<u64>>>,
     stop: CancellationToken,
+    failure: tokio::sync::watch::Receiver<Option<String>>,
 }
 
 impl MemoryPager {
@@ -46,7 +50,7 @@ impl MemoryPager {
         let cancelled = stop.clone();
         let hot = Arc::new(Mutex::new(BTreeSet::new()));
         let touched = hot.clone();
-        let worker = tokio::spawn(async move {
+        let work = async move {
             let accepted = tokio::select! {_=cancelled.cancelled()=>return Ok(()),result=tokio::time::timeout(deadline,listener.accept())=>result.map_err(|_|RuntimeError::Deadline)??};
             if accepted.0.peer_cred()?.uid() != uid {
                 return Err(RuntimeError::Protocol(
@@ -120,8 +124,33 @@ impl MemoryPager {
                     hot.insert(offset);
                 }
             }
+        };
+        let (failed, failure) = tokio::sync::watch::channel(None);
+        let worker = tokio::spawn(async move {
+            let result = work.await;
+            if let Err(error) = &result {
+                tracing::error!(error=%error, "memory pager failed");
+                let _ = failed.send(Some(error.to_string()));
+            }
+            result
         });
-        Ok(Self { worker, hot, stop })
+        Ok(Self {
+            worker,
+            hot,
+            stop,
+            failure,
+        })
+    }
+    pub async fn failed(&self) -> RuntimeError {
+        let mut failure = self.failure.clone();
+        loop {
+            if let Some(message) = failure.borrow().clone() {
+                return RuntimeError::Protocol(format!("memory pager failed: {message}"));
+            }
+            if failure.changed().await.is_err() {
+                return RuntimeError::Worker;
+            }
+        }
     }
     pub fn hot_ranges(&self) -> Result<Vec<MemoryRange>> {
         Ok(self
@@ -150,6 +179,7 @@ fn validate_regions(regions: &[Region], bytes: u64) -> Result<()> {
     let mut end = 0;
     for region in &ordered {
         if region.page_size != 4096
+            || region.page_size_kib != region.page_size
             || region.size == 0
             || !region.size.is_multiple_of(4096)
             || !region.base_host_virt_addr.is_multiple_of(4096)
@@ -178,6 +208,22 @@ fn validate_regions(regions: &[Region], bytes: u64) -> Result<()> {
         return Err(RuntimeError::Protocol("overlapping memory regions".into()));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Region, validate_regions};
+
+    #[test]
+    fn pinned_firecracker_wire_fields_are_bytes_and_must_agree()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let payload = br#"[{"base_host_virt_addr":4096,"size":8192,"offset":0,"page_size":4096,"page_size_kib":4096}]"#;
+        let mut regions: Vec<Region> = serde_json::from_slice(payload)?;
+        validate_regions(&regions, 8192)?;
+        regions[0].page_size_kib = 4;
+        assert!(validate_regions(&regions, 8192).is_err());
+        Ok(())
+    }
 }
 
 async fn receive_descriptor(stream: &UnixStream) -> Result<(Uffd, Vec<Region>)> {

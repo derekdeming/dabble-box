@@ -24,10 +24,22 @@ jobs:
           test -f /sys/fs/cgroup/cgroup.controllers
       - name: Install build prerequisites
         run: sudo apt-get update && sudo apt-get install -y clang libclang-dev pkg-config libudev-dev build-essential bc bison flex libssl-dev libelf-dev debootstrap erofs-utils e2fsprogs xfsprogs curl ripgrep
+      - name: Restore Rust build dependencies
+        id: rust
+        uses: actions/cache/restore@v4
+        with:
+          path: target/release
+          key: rust-release-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
       - name: Build pinned Rust binaries
         run: |
           rustup toolchain install 1.92.0 --profile minimal
           cargo build --release --locked -p dabblebox-host -p dabblebox-control -p dabblebox-guest -p dabblebox-cli
+      - name: Save Rust build dependencies
+        if: steps.rust.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: target/release
+          key: rust-release-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
       - name: Install pinned Firecracker
         run: tools/install-firecracker.sh .local/firecracker
       - name: Restore the pinned kernel build
