@@ -451,7 +451,7 @@ impl Manager {
             .revision
             .checked_add(1)
             .ok_or(RuntimeError::Worker)?;
-        self.journal.write(&record).await?;
+        self.journal.write(record).await?;
         let mut state = self.state.lock().map_err(|_| RuntimeError::Worker)?;
         if cleanup {
             state.available.release(record.request.resources)?;
@@ -565,7 +565,7 @@ impl Manager {
             match outcome {
                 Ok(manifest)=>{
                     match tokio::fs::try_exists(directory.join("disk.ext4")).await{Ok(true)=>{if let Ok(mut warm)=manager.warm.lock(){warm.insert(key.clone(),directory.join("disk.ext4"));}},Ok(false)=>{},Err(error)=>tracing::warn!(error=%error,"local snapshot cache unavailable")}
-                    let _=handle.sender.send(VmCommand::Published(manifest)).await;
+                    let _=handle.sender.send(VmCommand::Published(Arc::new(manifest))).await;
                     let mut ready=publishing;ready.status=SnapshotStatus::Ready;if let Err(error)=manager.save_job(ready).await{tracing::error!(error=%error,"snapshot job journal update failed");}
                 }
                 Err(error)=>{let _=handle.sender.send(VmCommand::PublicationFailed).await;if let Err(save)=manager.job_failed(key,error.to_string()).await{tracing::error!(error=%save,"snapshot failure journal update failed");}}

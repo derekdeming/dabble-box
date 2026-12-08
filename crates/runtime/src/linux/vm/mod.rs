@@ -233,8 +233,8 @@ impl VirtualMachine {
         }
         Ok(())
     }
-    pub fn commit_snapshot(&mut self, manifest: SnapshotManifest) {
-        self.parent = Some(Arc::new(manifest));
+    pub fn commit_snapshot(&mut self, manifest: Arc<SnapshotManifest>) {
+        self.parent = Some(manifest);
         self.capture_pending = false;
     }
     pub fn invalidate_snapshot_base(&mut self) {

@@ -30,7 +30,7 @@ pub enum VmCommand {
         oneshot::Sender<Result<GuestReply>>,
     ),
     Capture(CaptureSnapshot, oneshot::Sender<Result<CapturedSnapshot>>),
-    Published(SnapshotManifest),
+    Published(Arc<SnapshotManifest>),
     PublicationFailed,
     Stop(oneshot::Sender<Result<SandboxView>>),
 }

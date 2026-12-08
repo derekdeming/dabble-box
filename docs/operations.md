@@ -62,8 +62,8 @@ sudo tools/configure-local.py --output /etc/dabblebox \
   --kernel "$PWD/.local/kernel/vmlinux" \
   --vcpus 4 --memory-mib 1024 --scratch-gib 16
 sudo mkdir -p /var/lib/dabblebox/images/default
-sudo cp --sparse=always .local/image/*.erofs .local/image/*.ext4 \
-  .local/image/*.json /var/lib/dabblebox/images/default/
+sudo cp --sparse=always .local/image/{base,tools,repository,changes}.erofs \
+  .local/image/root.ext4 .local/image/image.json .local/image/build.json /var/lib/dabblebox/images/default/
 sudo install -m755 target/release/dabblebox-host target/release/dabblebox-control \
   target/release/dabblebox /usr/local/bin/
 ```

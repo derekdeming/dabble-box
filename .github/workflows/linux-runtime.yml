@@ -65,7 +65,7 @@ jobs:
           sudo chmod 700 /tmp/dabblebox-runtime
           sudo tools/configure-local.py --output /tmp/dabblebox-config --state-root /tmp/dabblebox-runtime --binaries "$PWD/target/release" --firecracker-directory "$PWD/.local/firecracker" --kernel "$PWD/.local/kernel/vmlinux" --cgroup-parent dabblebox-validation --vcpus 4 --memory-mib 1024 --scratch-gib 16
           sudo mkdir -p /tmp/dabblebox-runtime/images/default
-          sudo cp --sparse=always .local/image/*.erofs .local/image/*.ext4 .local/image/*.json /tmp/dabblebox-runtime/images/default/
+          sudo cp --sparse=always .local/image/{base,tools,repository,changes}.erofs .local/image/root.ext4 .local/image/image.json .local/image/build.json /tmp/dabblebox-runtime/images/default/
       - name: Run real warm and cold restores
         run: sudo tools/runtime-smoke.py --config /tmp/dabblebox-config --binaries "$PWD/target/release" --report "$PWD/.local/runtime-report"
       - name: Print bounded validation evidence
