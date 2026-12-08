@@ -79,6 +79,16 @@ impl TenantKey {
             return Err(StorageError::Integrity("plaintext length"));
         }
         let id = self.id(kind, plaintext)?;
+        Ok((id, self.seal_with_id(kind, id, plaintext, limit)?))
+    }
+    /// The caller has checked the length and computed the ID for this plaintext and kind.
+    pub(crate) fn seal_with_id(
+        &self,
+        kind: u8,
+        id: ChunkId,
+        plaintext: &[u8],
+        limit: usize,
+    ) -> Result<Vec<u8>> {
         let compressed = zstd::stream::encode_all(plaintext, 3)?;
         let mut envelope = Vec::from(MAGIC.as_slice());
         envelope.push(kind);
@@ -99,7 +109,7 @@ impl TenantKey {
         if envelope.len() > limit + ENVELOPE_OVERHEAD {
             return Err(StorageError::Integrity("encoded length"));
         }
-        Ok((id, envelope))
+        Ok(envelope)
     }
     pub fn open(&self, kind: u8, id: ChunkId, envelope: &[u8], limit: usize) -> Result<Vec<u8>> {
         if envelope.len() < 25

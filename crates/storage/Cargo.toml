@@ -27,7 +27,11 @@ uuid.workspace = true
 zeroize.workspace = true
 zstd.workspace = true
 
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+nix.workspace = true
+
 [dev-dependencies]
+axum.workspace = true
 tempfile.workspace = true
 
 [lints]

@@ -103,7 +103,14 @@ async fn sparse_memory_diff_distinguishes_absent_pages_from_written_zero_pages()
         .await
         .unwrap()
         .unwrap();
-    let artifact = diff.publish().await.unwrap();
+    let other = "other-tenant".parse().unwrap();
+    assert!(
+        diff.publish(&mut base.resolver.writer(&other).unwrap())
+            .await
+            .is_err()
+    );
+    let mut writer = base.resolver.writer(&base.tenant).unwrap();
+    let artifact = diff.publish(&mut writer).await.unwrap();
     let reader = ArtifactReader::new(base.tenant.clone(), artifact, base.resolver.clone()).unwrap();
     let mut expected = vec![9; 16384];
     expected[4096..8192].fill(0);

@@ -1,7 +1,7 @@
 use crate::{Result, RuntimeError, linux::filesystem::reflink};
 use bytes::Bytes;
 use dabblebox_core::{CHUNK_BYTES, manifest::Artifact};
-use dabblebox_storage::resolver::ArtifactReader;
+use dabblebox_storage::resolver::{ArtifactReader, ChunkWriter};
 use std::{
     fs::{File, OpenOptions},
     os::unix::fs::FileExt,
@@ -192,7 +192,10 @@ impl FrozenDisk {
             dirty,
         })
     }
-    pub async fn publish(&self) -> Result<Artifact> {
+    pub async fn publish(&self, writer: &mut ChunkWriter<'_>) -> Result<Artifact> {
+        if writer.tenant() != &self.base.tenant {
+            return Err(RuntimeError::Protocol("overlay tenant mismatch".into()));
+        }
         let mut chunks = Vec::with_capacity(self.base.artifact.chunks.len());
         for (index, base_chunk) in self.base.artifact.chunks.iter().enumerate() {
             let offset = (index * CHUNK_BYTES) as u64;
@@ -218,12 +221,7 @@ impl FrozenDisk {
             })
             .await
             .map_err(|_| RuntimeError::Worker)??;
-            chunks.push(
-                self.base
-                    .resolver
-                    .put_chunk(&self.base.tenant, Bytes::from(data))
-                    .await?,
-            );
+            chunks.push(writer.put_chunk(Bytes::from(data)).await?);
         }
         Ok(Artifact {
             bytes: self.base.artifact.bytes,
