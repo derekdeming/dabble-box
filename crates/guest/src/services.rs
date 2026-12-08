@@ -9,17 +9,12 @@ use tokio::process::Child;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+#[derive(Default)]
 pub struct Services {
     children: Vec<(Child, ProcessGroup)>,
     started: bool,
 }
 impl Services {
-    pub fn new() -> Self {
-        Self {
-            children: vec![],
-            started: false,
-        }
-    }
     pub async fn release(&mut self, config: &GuestConfig) -> Result<()> {
         if !self.started {
             for service in &config.services {

@@ -46,8 +46,8 @@ pub async fn cpu_fingerprint() -> Result<String> {
     let cpu = tokio::fs::read_to_string("/proc/cpuinfo").await?;
     let mut fields = std::collections::BTreeSet::new();
     for line in cpu.lines() {
-        if let Some((key, value)) = line.split_once(':') {
-            if [
+        if let Some((key, value)) = line.split_once(':')
+            && [
                 "vendor_id",
                 "cpu family",
                 "model",
@@ -61,9 +61,8 @@ pub async fn cpu_fingerprint() -> Result<String> {
                 "CPU revision",
             ]
             .contains(&key.trim())
-            {
-                fields.insert(format!("{}:{}", key.trim(), value.trim()));
-            }
+        {
+            fields.insert(format!("{}:{}", key.trim(), value.trim()));
         }
     }
     if fields.is_empty() {

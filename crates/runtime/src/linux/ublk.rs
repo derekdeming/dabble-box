@@ -92,14 +92,14 @@ impl BlockDevice {
                                 -libc::EIO
                             }
                         };
-                        if let Some(buffer) = buffers.get(tag as usize) {
-                            if let Err(error) = q.complete_io_cmd_unified(
+                        if let Some(buffer) = buffers.get(tag as usize)
+                            && let Err(error) = q.complete_io_cmd_unified(
                                 tag,
                                 BufDesc::Slice(buffer.as_slice()),
                                 Ok(UblkIORes::Result(result)),
-                            ) {
-                                tracing::warn!(error=%error,"ublk completion failed");
-                            }
+                            )
+                        {
+                            tracing::warn!(error=%error,"ublk completion failed");
                         }
                     });
                     Ok(())

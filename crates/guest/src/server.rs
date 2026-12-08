@@ -51,7 +51,7 @@ pub async fn run(config: GuestConfig) -> Result<()> {
             gate: RestoreGate::default(),
             identity: None,
             snapshot: None,
-            services: Services::new(),
+            services: Services::default(),
             consumed: BTreeSet::new(),
             poisoned: false,
         }

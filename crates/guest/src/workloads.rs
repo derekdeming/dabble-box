@@ -69,10 +69,10 @@ pub async fn command(
     // All data is prepared before fork. Only async-signal-safe syscalls run here.
     unsafe {
         command.pre_exec(move || {
-            if let Some(file) = &file {
-                if libc::write(file.as_raw_fd(), b"0".as_ptr().cast(), 1) != 1 {
-                    return Err(std::io::Error::last_os_error());
-                }
+            if let Some(file) = &file
+                && libc::write(file.as_raw_fd(), b"0".as_ptr().cast(), 1) != 1
+            {
+                return Err(std::io::Error::last_os_error());
             }
             if libc::chroot(root.as_ptr()) != 0
                 || libc::chdir(cwd.as_ptr()) != 0

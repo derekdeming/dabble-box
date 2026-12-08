@@ -173,10 +173,10 @@ impl VirtualMachine {
     }
     pub async fn shutdown(&mut self) -> Result<()> {
         let mut problem = None;
-        if let Some(proxy) = self.proxy.take() {
-            if let Err(error) = proxy.stop().await {
-                problem = Some(error);
-            }
+        if let Some(proxy) = self.proxy.take()
+            && let Err(error) = proxy.stop().await
+        {
+            problem = Some(error);
         }
         if let Some(mut process) = self.process.take() {
             let stopped = async {
@@ -191,18 +191,17 @@ impl VirtualMachine {
                 problem = Some(error);
             }
         }
-        if let Some(console) = self.console.take() {
-            if let Err(error) = console
+        if let Some(console) = self.console.take()
+            && let Err(error) = console
                 .finish(Duration::from_millis(self.config.shutdown_timeout_ms))
                 .await
-            {
-                problem = Some(error);
-            }
+        {
+            problem = Some(error);
         }
-        if let Some(pager) = self.pager.take() {
-            if let Err(error) = pager.stop().await {
-                problem = Some(error);
-            }
+        if let Some(pager) = self.pager.take()
+            && let Err(error) = pager.stop().await
+        {
+            problem = Some(error);
         }
         for path in self.mounts.drain(..).rev() {
             let result = tokio::task::spawn_blocking(move || unmount(&path))
@@ -213,10 +212,10 @@ impl VirtualMachine {
                 problem = Some(error);
             }
         }
-        if let Some(device) = self.device.take() {
-            if let Err(error) = device.stop().await {
-                problem = Some(error);
-            }
+        if let Some(device) = self.device.take()
+            && let Err(error) = device.stop().await
+        {
+            problem = Some(error);
         }
         self.layer_leases.clear();
         // A failed unmount must never turn recursive cleanup into deletion through a live mount.

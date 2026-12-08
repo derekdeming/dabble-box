@@ -57,7 +57,9 @@ impl MemoryPager {
                 .await
                 .map_err(|_| RuntimeError::Deadline)??;
             validate_regions(&regions, reader.artifact.bytes)?;
-            let uffd = AsyncFd::new(uffd)?;
+            // Uffd owns this descriptor until AsyncFd drops it. No operation here
+            // closes, replaces, or transfers that descriptor while registered.
+            let uffd = unsafe { AsyncFd::register(uffd) }.map_err(std::io::Error::from)?;
             loop {
                 let mut readiness = tokio::select! {_=cancelled.cancelled()=>return Ok(()),result=uffd.readable()=>result?};
                 let address = {

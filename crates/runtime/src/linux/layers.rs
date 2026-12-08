@@ -111,14 +111,12 @@ impl Drop for LayerLease {
         } else {
             false
         };
-        if removed {
-            if let Ok(notifier) = self.catalog.notifier.lock() {
-                if let Some(notifier) = notifier.as_ref() {
-                    if let Err(error) = notifier.inval_entry(1, OsStr::new(&self.name)) {
-                        tracing::warn!(error=%error,"layer directory invalidation failed");
-                    }
-                }
-            }
+        if removed
+            && let Ok(notifier) = self.catalog.notifier.lock()
+            && let Some(notifier) = notifier.as_ref()
+            && let Err(error) = notifier.inval_entry(1, OsStr::new(&self.name))
+        {
+            tracing::warn!(error=%error,"layer directory invalidation failed");
         }
     }
 }
