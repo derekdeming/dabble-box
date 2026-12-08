@@ -23,13 +23,28 @@ pub enum ClientError {
     Encoding(#[from] serde_json::Error),
 }
 #[derive(Clone)]
-pub struct ApiClient {
-    base: reqwest::Url,
+pub struct ApiTransport {
     client: reqwest::Client,
     token: Token,
 }
-impl ApiClient {
-    pub fn new(endpoint: &str, token: Token, deadline: Duration) -> Result<Self, ClientError> {
+
+impl ApiTransport {
+    pub fn new(token: Token) -> Result<Self, ClientError> {
+        let client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .redirect(reqwest::redirect::Policy::none())
+            .pool_max_idle_per_host(4)
+            .build()
+            .map_err(ClientError::Transport)?;
+        Ok(Self { client, token })
+    }
+
+    /// Bind an endpoint and request deadline to the existing connection pool.
+    pub fn for_endpoint(
+        &self,
+        endpoint: &str,
+        deadline: Duration,
+    ) -> Result<ApiClient, ClientError> {
         let base = reqwest::Url::parse(endpoint).map_err(|_| ClientError::Endpoint)?;
         let local = matches!(base.host_str(), Some("127.0.0.1" | "[::1]" | "::1"));
         if !base.username().is_empty()
@@ -43,17 +58,24 @@ impl ApiClient {
         {
             return Err(ClientError::Endpoint);
         }
-        let client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(deadline)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(ClientError::Transport)?;
-        Ok(Self {
+        Ok(ApiClient {
             base,
-            client,
-            token,
+            transport: self.clone(),
+            deadline,
         })
+    }
+}
+
+#[derive(Clone)]
+pub struct ApiClient {
+    base: reqwest::Url,
+    transport: ApiTransport,
+    deadline: Duration,
+}
+
+impl ApiClient {
+    pub fn new(endpoint: &str, token: Token, deadline: Duration) -> Result<Self, ClientError> {
+        ApiTransport::new(token)?.for_endpoint(endpoint, deadline)
     }
     pub async fn request<T: Serialize, R: DeserializeOwned>(
         &self,
@@ -67,9 +89,11 @@ impl ApiClient {
         }
         let url = self.base.join(path).map_err(|_| ClientError::Endpoint)?;
         let mut request = self
+            .transport
             .client
             .request(method, url)
-            .bearer_auth(self.token.value())
+            .timeout(self.deadline)
+            .bearer_auth(self.transport.token.value())
             .header("x-request-id", request_id.to_string());
         if let Some(body) = body {
             request = request.json(body);

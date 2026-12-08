@@ -1,5 +1,5 @@
 #![allow(clippy::unwrap_used)]
-use dabblebox_control::database::Database;
+use dabblebox_control::database::{Database, Error};
 use dabblebox_core::{
     ChunkId, HostId, SandboxId, SnapshotId,
     manifest::{Artifact, Chunk, Platform, SnapshotManifest},
@@ -96,11 +96,11 @@ async fn concurrent_reservations_are_idempotent_and_never_oversubscribe() {
     while let Some(result) = jobs.join_next().await {
         assert_eq!(result.unwrap().unwrap().view.host, host.id);
     }
-    assert!(
+    assert!(matches!(
         db.reserve(request(&snapshot), snapshot.clone(), 100_002)
-            .await
-            .is_err()
-    );
+            .await,
+        Err(Error::Capacity)
+    ));
     let mut observed = db.assignment(first.id).await.unwrap().view;
     observed.revision = 1;
     observed.state = SandboxState::Ready;

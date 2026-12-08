@@ -53,6 +53,9 @@ Compare cold and warm runs with the same snapshot, client location, host resourc
 
 The [ComputeSDK burst benchmark](https://www.computesdk.com/benchmarks/sandboxes/burst-tti) is a reference for burst methodology. Its provider results are not directly comparable until workload, timing boundaries, cache state and client placement match.
 
+
+Set `RUST_LOG=dabblebox_control=debug` on the controller to record successful create and command timings in microseconds. A create record measures manifest lookup, capacity reservation, the host create call, and the ready-state database write. A command record measures the assignment lookup and the host call. Use the sandbox ID and host ID to compare requests from the same burst.
+
 ## Before a production release
 
 The following are required evidence, not completed checkboxes:
