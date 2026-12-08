@@ -179,7 +179,7 @@ pub struct GuestResponse {
     pub reply: GuestReply,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateSandbox {
     pub id: SandboxId,
@@ -227,6 +227,71 @@ pub enum SnapshotKind {
 pub struct CaptureSnapshot {
     pub id: SnapshotId,
     pub kind: SnapshotKind,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SeedSnapshot {
+    pub sandbox: SandboxId,
+    pub snapshot: SnapshotId,
+    pub tenant: TenantId,
+    pub image: String,
+    pub resources: Resources,
+    pub egress: EgressPolicy,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SnapshotStatus {
+    Capturing,
+    Publishing,
+    Ready,
+    Failed,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SnapshotJob {
+    pub id: SnapshotId,
+    pub tenant: TenantId,
+    pub sandbox: SandboxId,
+    pub status: SnapshotStatus,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileWrite {
+    pub path: String,
+    #[serde(with = "base64_bytes")]
+    pub data: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileRead {
+    pub path: String,
+    pub max_bytes: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileData {
+    #[serde(with = "base64_bytes")]
+    pub data: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Acknowledged {
+    pub acknowledged: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SandboxPage {
+    pub items: Vec<SandboxView>,
+    pub next: Option<SandboxId>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

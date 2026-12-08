@@ -66,6 +66,8 @@ pub struct VirtualMachine {
     pub tenant: TenantId,
     pub generation: u64,
     pub resources: Resources,
+    uid: u32,
+    capture_pending: bool,
     config: VmConfig,
     jail: PathBuf,
     vmm: Firecracker,
@@ -126,6 +128,8 @@ impl VirtualMachine {
             tenant,
             generation: 1,
             resources,
+            uid,
+            capture_pending: false,
             config,
             jail,
             vmm,
@@ -497,12 +501,18 @@ impl VirtualMachine {
     }
     pub async fn capture(&mut self, request: CaptureSnapshot) -> Result<CapturedSnapshot> {
         self.check_health()?;
+        if self.capture_pending {
+            return Err(RuntimeError::Configuration(
+                "a snapshot is still being published".into(),
+            ));
+        }
         if request.kind == SnapshotKind::Differential && self.parent.is_none() {
             return Err(RuntimeError::Configuration(
                 "a differential snapshot requires a base snapshot".into(),
             ));
         }
         let operation_id = Uuid::new_v4();
+        self.capture_pending = true;
         let timeout = Duration::from_millis(self.config.startup_timeout_ms);
         self.proxy.as_ref().ok_or(RuntimeError::Worker)?.close();
         self.guest
@@ -512,6 +522,11 @@ impl VirtualMachine {
         let name = format!("capture-{}", request.id);
         let inside = self.jail.join(&name);
         tokio::fs::create_dir(&inside).await?;
+        let directory = inside.clone();
+        let uid = self.uid;
+        tokio::task::spawn_blocking(move || set_owner(&directory, uid, uid))
+            .await
+            .map_err(|_| RuntimeError::Worker)??;
         self.vmm
             .capture(
                 request.kind,
@@ -614,6 +629,14 @@ impl VirtualMachine {
             tokio::fs::remove_dir_all(self.jail.parent().ok_or(RuntimeError::Worker)?).await?;
         }
         Ok(())
+    }
+    pub fn commit_snapshot(&mut self, manifest: SnapshotManifest) {
+        self.parent = Some(Arc::new(manifest));
+        self.capture_pending = false;
+    }
+    pub fn invalidate_snapshot_base(&mut self) {
+        self.parent = None;
+        self.capture_pending = false;
     }
 }
 

@@ -112,6 +112,9 @@ pub struct HostReport {
     pub fetch_bytes_per_second: u64,
     pub busy_penalty_ms: u64,
     pub draining: bool,
+    pub allocations: Vec<crate::SandboxId>,
+    pub boot_id: uuid::Uuid,
+    pub sequence: u64,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Placement {

@@ -74,7 +74,9 @@ impl MemoryPager {
                         )),
                     }
                 };
-                readiness.clear_ready();
+                if address.is_none() {
+                    readiness.clear_ready();
+                }
                 drop(readiness);
                 let Some(address) = address else {
                     continue;
@@ -92,15 +94,22 @@ impl MemoryPager {
                 let offset = region.offset + page - region.base_host_virt_addr;
                 let data = tokio::select! {_=cancelled.cancelled()=>return Ok(()),result=reader.read(offset,4096)=>result?};
                 // The source slice is live; the target belongs to the received UFFD and validated region.
-                let copied = unsafe {
+                let copied = match unsafe {
                     uffd.get_ref().copy(
                         data.as_ptr().cast(),
                         (page as usize as *mut u8).cast(),
                         4096,
                         true,
                     )
-                }
-                .map_err(|e| RuntimeError::Protocol(format!("UFFD copy: {e}")))?;
+                } {
+                    Ok(copied) => copied,
+                    Err(userfaultfd::Error::CopyFailed(error)) if error as i32 == libc::EEXIST => {
+                        4096
+                    }
+                    Err(error) => {
+                        return Err(RuntimeError::Protocol(format!("UFFD copy: {error}")));
+                    }
+                };
                 if copied != 4096 {
                     return Err(RuntimeError::Protocol("partial UFFD page copy".into()));
                 }

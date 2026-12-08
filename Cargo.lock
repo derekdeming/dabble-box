@@ -755,6 +755,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "dabblebox-host"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "clap",
+ "dabblebox-api",
+ "dabblebox-core",
+ "dabblebox-runtime",
+ "dabblebox-storage",
+ "hex",
+ "libc",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "dabblebox-runtime"
 version = "0.1.0"
 dependencies = [

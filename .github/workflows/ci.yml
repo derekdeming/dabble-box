@@ -22,7 +22,7 @@ jobs:
       - name: Install pinned Rust
         run: rustup toolchain install 1.92.0 --profile minimal --component rustfmt --component clippy
       - name: Compile Linux adapters
-        run: cargo check --locked -p dabblebox-runtime -p dabblebox-guest -p dabblebox-api --all-targets
+        run: cargo check --locked -p dabblebox-runtime -p dabblebox-guest -p dabblebox-api -p dabblebox-host --all-targets
       - name: Check core contracts
         run: cargo test --locked -p dabblebox-core --test contracts
       - name: Check storage integrity
