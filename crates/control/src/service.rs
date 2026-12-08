@@ -137,7 +137,13 @@ pub async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
             tokio::select! { _ = cancelled.cancelled() => break, _ = observations => {} }
         }
     });
-    let server = dabblebox_api::server::serve(router, config.listen, config.tls, stop.clone());
+    let server = dabblebox_api::server::serve(
+        router,
+        config.listen,
+        config.tls,
+        config.maximum_requests,
+        stop.clone(),
+    );
     tokio::pin!(server);
     #[cfg(unix)]
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
@@ -150,6 +156,7 @@ pub async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     let result = tokio::select! {result=&mut server=>result,_=signal=>{stop.cancel();server.await}};
     stop.cancel();
     reconcile.await?;
+    control.database.shutdown().await;
     control.repository.chunks.shutdown().await;
     result?;
     Ok(())

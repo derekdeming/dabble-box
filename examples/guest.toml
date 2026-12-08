@@ -1,0 +1,10 @@
+layered = true
+maximum_commands = 16
+maximum_connections = 32
+maximum_processes = 128
+maximum_command_history = 10000
+workspace = "workspace"
+workload_uid = 1000
+workload_gid = 1000
+lifecycle_timeout_ms = 30000
+services = []

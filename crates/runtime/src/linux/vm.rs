@@ -232,7 +232,7 @@ impl VirtualMachine {
                         .await
                         .map_err(|_| RuntimeError::Worker)??,
                     );
-                    let device = BlockDevice::start(overlay.clone()).await?;
+                    let device = BlockDevice::start(overlay.clone(), deadline).await?;
                     let path = device.path.clone();
                     tokio::task::spawn_blocking(move || set_owner(&path, uid, uid))
                         .await
@@ -499,8 +499,7 @@ impl VirtualMachine {
         }
         Ok(())
     }
-    pub async fn capture(&mut self, request: CaptureSnapshot) -> Result<CapturedSnapshot> {
-        self.check_health()?;
+    pub fn validate_capture(&self, request: &CaptureSnapshot) -> Result<()> {
         if self.capture_pending {
             return Err(RuntimeError::Configuration(
                 "a snapshot is still being published".into(),
@@ -511,6 +510,11 @@ impl VirtualMachine {
                 "a differential snapshot requires a base snapshot".into(),
             ));
         }
+        Ok(())
+    }
+    pub async fn capture(&mut self, request: CaptureSnapshot) -> Result<CapturedSnapshot> {
+        self.validate_capture(&request)?;
+        self.check_health()?;
         let operation_id = Uuid::new_v4();
         self.capture_pending = true;
         let timeout = Duration::from_millis(self.config.startup_timeout_ms);
@@ -604,29 +608,57 @@ impl VirtualMachine {
         })
     }
     pub async fn shutdown(&mut self) -> Result<()> {
+        let mut problem = None;
         if let Some(proxy) = self.proxy.take() {
-            proxy.stop().await?;
+            if let Err(error) = proxy.stop().await {
+                problem = Some(error);
+            }
         }
         if let Some(mut process) = self.process.take() {
-            if process.try_wait()?.is_none() {
-                process.kill().await?;
+            let stopped = async {
+                if process.try_wait()?.is_none() {
+                    process.kill().await?;
+                }
+                process.wait().await?;
+                Ok::<_, RuntimeError>(())
             }
-            process.wait().await?;
+            .await;
+            if let Err(error) = stopped {
+                problem = Some(error);
+            }
         }
         if let Some(pager) = self.pager.take() {
-            pager.stop().await?;
+            if let Err(error) = pager.stop().await {
+                problem = Some(error);
+            }
         }
         for path in self.mounts.drain(..).rev() {
-            tokio::task::spawn_blocking(move || unmount(&path))
+            let result = tokio::task::spawn_blocking(move || unmount(&path))
                 .await
-                .map_err(|_| RuntimeError::Worker)??;
+                .map_err(|_| RuntimeError::Worker)
+                .and_then(|result| result);
+            if let Err(error) = result {
+                problem = Some(error);
+            }
         }
         if let Some(device) = self.device.take() {
-            device.stop().await?;
+            if let Err(error) = device.stop().await {
+                problem = Some(error);
+            }
         }
         self.layer_leases.clear();
+        // A failed unmount must never turn recursive cleanup into deletion through a live mount.
+        if let Some(error) = problem {
+            return Err(error);
+        }
         if tokio::fs::try_exists(&self.jail).await? {
             tokio::fs::remove_dir_all(self.jail.parent().ok_or(RuntimeError::Worker)?).await?;
+        }
+        let group = Path::new("/sys/fs/cgroup")
+            .join(&self.config.cgroup_parent)
+            .join(self.id.to_string());
+        if tokio::fs::try_exists(&group).await? {
+            tokio::fs::remove_dir(group).await?;
         }
         Ok(())
     }

@@ -255,6 +255,7 @@ pub enum SnapshotStatus {
 #[serde(deny_unknown_fields)]
 pub struct SnapshotJob {
     pub version: u32,
+    pub reserved_bytes: u64,
     pub id: SnapshotId,
     pub tenant: TenantId,
     pub sandbox: SandboxId,

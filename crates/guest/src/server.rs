@@ -211,7 +211,8 @@ impl Agent {
                     ));
                 }
                 let copy = identity.clone();
-                tokio::task::spawn_blocking(move || install_identity(&copy))
+                let root = self.config.command_root();
+                tokio::task::spawn_blocking(move || install_identity(&copy, &root))
                     .await
                     .map_err(|_| RuntimeError::Worker)??;
                 self.gate.begin(identity.sandbox, identity.generation);
@@ -330,7 +331,7 @@ fn error_reply(error: RuntimeError) -> GuestReply {
         message: error.to_string(),
     }
 }
-fn install_identity(identity: &Identity) -> Result<()> {
+fn install_identity(identity: &Identity, command_root: &std::path::Path) -> Result<()> {
     let name = format!("box-{}", identity.sandbox);
     if unsafe { libc::sethostname(name.as_ptr().cast(), name.len()) } != 0 {
         return Err(std::io::Error::last_os_error().into());
@@ -339,6 +340,12 @@ fn install_identity(identity: &Identity) -> Result<()> {
         "/etc/machine-id",
         format!("{}\n", identity.machine_id.simple()),
     )?;
+    if command_root != std::path::Path::new("/") {
+        std::fs::write(
+            command_root.join("etc/machine-id"),
+            format!("{}\n", identity.machine_id.simple()),
+        )?;
+    }
     #[repr(C)]
     struct Entropy {
         bits: i32,
@@ -356,6 +363,11 @@ fn install_identity(identity: &Identity) -> Result<()> {
         .write(true)
         .open("/dev/urandom")?;
     if unsafe { libc::ioctl(random.as_raw_fd(), 0x4008_5203_u64, &entropy) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    // Mixing entropy alone does not immediately replace an already initialized CRNG.
+    // RNDRESEEDCRNG forces the next kernel random output to use this child's seed.
+    if unsafe { libc::ioctl(random.as_raw_fd(), 0x5207_u64) } != 0 {
         return Err(std::io::Error::last_os_error().into());
     }
     let time = libc::timespec {

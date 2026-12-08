@@ -8,7 +8,9 @@ license.workspace = true
 [dependencies]
 dabblebox-core.workspace = true
 axum.workspace = true
-axum-server.workspace = true
+hyper-util.workspace = true
+tokio-rustls.workspace = true
+rustls-pemfile.workspace = true
 bytes.workspace = true
 futures.workspace = true
 reqwest.workspace = true

@@ -493,9 +493,7 @@ impl Manager {
             .get(sandbox)?
             .ok_or_else(|| RuntimeError::Configuration("sandbox not found".into()))?;
         let key = (view.tenant.clone(), request.id);
-        let handle = self
-            .handle(sandbox)?
-            .ok_or_else(|| RuntimeError::Configuration("sandbox is not active".into()))?;
+        let handle = self.handle(sandbox)?;
         let job = {
             let mut jobs = self.jobs.lock().map_err(|_| RuntimeError::Worker)?;
             if let Some(job) = jobs.get(&key) {
@@ -511,8 +509,37 @@ impl Manager {
                     "snapshot job capacity reached".into(),
                 ));
             }
+            if handle.is_none() {
+                return Err(RuntimeError::Configuration("sandbox is not active".into()));
+            }
+            let resources = self
+                .state
+                .lock()
+                .map_err(|_| RuntimeError::Worker)?
+                .records
+                .get(&sandbox)
+                .ok_or(RuntimeError::Worker)?
+                .request
+                .resources;
+            let reserved_bytes = (u64::from(resources.memory_mib) * 1024 * 1024)
+                .checked_add(resources.scratch_bytes)
+                .and_then(|bytes| bytes.checked_add(64 * 1024 * 1024))
+                .ok_or(RuntimeError::Worker)?;
+            let existing_bytes = jobs
+                .values()
+                .try_fold(0_u64, |sum, job| sum.checked_add(job.reserved_bytes))
+                .ok_or(RuntimeError::Worker)?;
+            if existing_bytes
+                .checked_add(reserved_bytes)
+                .is_none_or(|bytes| bytes > self.config.maximum_snapshot_bytes)
+            {
+                return Err(RuntimeError::Configuration(
+                    "local snapshot byte budget reached".into(),
+                ));
+            }
             let job = SnapshotJob {
                 version: 1,
+                reserved_bytes,
                 kind: request.kind,
                 id: request.id,
                 tenant: view.tenant,
@@ -523,6 +550,7 @@ impl Manager {
             jobs.insert(key.clone(), job.clone());
             job
         };
+        let handle = handle.ok_or(RuntimeError::Worker)?;
         let (accepted, acknowledgment) = oneshot::channel();
         let manager = self.clone();
         self.tasks.spawn(async move {

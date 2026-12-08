@@ -57,11 +57,11 @@ impl DiskCache {
             .async_eviction_listener(move |_: Arc<ChunkKey>, value: CachedFile, _| {
                 let flag = Arc::clone(&flag);
                 Box::pin(async move {
-                    if let Err(error) = tokio::fs::remove_file(&value.path).await {
-                        if error.kind() != std::io::ErrorKind::NotFound {
-                            flag.store(false, Ordering::Release);
-                            tracing::warn!("disk cache eviction failed; cache writes disabled");
-                        }
+                    if let Err(error) = tokio::fs::remove_file(&value.path).await
+                        && error.kind() != std::io::ErrorKind::NotFound
+                    {
+                        flag.store(false, Ordering::Release);
+                        tracing::warn!("disk cache eviction failed; cache writes disabled");
                     }
                 })
             })

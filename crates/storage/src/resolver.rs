@@ -228,12 +228,12 @@ impl ChunkResolver {
                 if source != "disk" {
                     self.disk.insert(key.clone(), encoded.clone()).await?;
                 }
-                if source == "durable" {
-                    if let Some(express) = &self.express {
-                        express
-                            .put_immutable(&Self::chunk_path(tenant, id), encoded)
-                            .await?;
-                    }
+                if source == "durable"
+                    && let Some(express) = &self.express
+                {
+                    express
+                        .put_immutable(&Self::chunk_path(tenant, id), encoded)
+                        .await?;
                 }
                 tracing::debug!(cache_tier = source, chunk = %id, "verified chunk loaded");
                 Ok::<_, StorageError>(plaintext)
@@ -277,10 +277,10 @@ impl ChunkResolver {
             return Ok((Bytes::from(data), "peer"));
         }
         let path = Self::chunk_path(&key.tenant, key.id);
-        if let Some(express) = &self.express {
-            if let Some(data) = express.read(&path, CHUNK_BYTES + ENVELOPE_OVERHEAD).await? {
-                return Ok((data, "express"));
-            }
+        if let Some(express) = &self.express
+            && let Some(data) = express.read(&path, CHUNK_BYTES + ENVELOPE_OVERHEAD).await?
+        {
+            return Ok((data, "express"));
         }
         let data = self
             .durable

@@ -1,0 +1,22 @@
+[Unit]
+Description=dabbleBox Firecracker host
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/dabblebox-host serve --config /etc/dabblebox/host.toml
+Delegate=cpu memory pids
+DelegateSubgroup=agent
+UMask=0077
+KillMode=control-group
+TimeoutStopSec=180
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=65536
+TasksMax=infinity
+OOMScoreAdjust=-500
+Environment=RUST_LOG=info
+
+[Install]
+WantedBy=multi-user.target

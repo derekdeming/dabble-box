@@ -16,7 +16,7 @@ pub struct BlockDevice {
     worker: tokio::task::JoinHandle<Result<()>>,
 }
 impl BlockDevice {
-    pub async fn start(disk: Arc<OverlayDisk>) -> Result<Self> {
+    pub async fn start(disk: Arc<OverlayDisk>, deadline: std::time::Duration) -> Result<Self> {
         let runtime = tokio::runtime::Handle::current();
         let (sender, receiver) = oneshot::channel();
         let worker = tokio::task::spawn_blocking(move || -> Result<()> {
@@ -69,6 +69,9 @@ impl BlockDevice {
                                     runtime.block_on(
                                         disk.write(offset, &buffer.as_slice()[..count]),
                                     )?;
+                                    if descriptor.op_flags & libublk::sys::UBLK_IO_F_FUA != 0 {
+                                        disk.flush()?;
+                                    }
                                 }
                                 libublk::sys::UBLK_IO_OP_FLUSH => {
                                     disk.flush()?;
@@ -117,10 +120,15 @@ impl BlockDevice {
                 },
                 queue,
                 move |ctrl| {
-                    let _ = sender.send((
-                        ctrl.dev_info().dev_id as i32,
-                        PathBuf::from(ctrl.get_bdev_path()),
-                    ));
+                    if sender
+                        .send((
+                            ctrl.dev_info().dev_id as i32,
+                            PathBuf::from(ctrl.get_bdev_path()),
+                        ))
+                        .is_err()
+                    {
+                        let _ = ctrl.kill_dev();
+                    }
                 },
             );
             started.map_err(|e| RuntimeError::Protocol(format!("ublk target: {e}")))?;
@@ -130,7 +138,10 @@ impl BlockDevice {
             }
             Ok(())
         });
-        let (id, path) = receiver.await.map_err(|_| RuntimeError::Worker)?;
+        let (id, path) = tokio::time::timeout(deadline, receiver)
+            .await
+            .map_err(|_| RuntimeError::Deadline)?
+            .map_err(|_| RuntimeError::Worker)?;
         Ok(Self { path, id, worker })
     }
     pub fn is_finished(&self) -> bool {

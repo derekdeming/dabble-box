@@ -32,7 +32,10 @@ impl ApiClient {
     pub fn new(endpoint: &str, token: Token, deadline: Duration) -> Result<Self, ClientError> {
         let base = reqwest::Url::parse(endpoint).map_err(|_| ClientError::Endpoint)?;
         let local = matches!(base.host_str(), Some("127.0.0.1" | "[::1]" | "::1"));
-        if base.username() != ""
+        if !base.username().is_empty()
+            || base.path() != "/"
+            || deadline.is_zero()
+            || deadline > Duration::from_secs(7200)
             || base.password().is_some()
             || base.query().is_some()
             || base.fragment().is_some()

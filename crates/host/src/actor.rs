@@ -132,12 +132,13 @@ pub async fn run(
             command=commands.recv()=>{
                 let Some(command)=command else{break None;};
                 match command {
-                    VmCommand::Guest(operation,deadline,reply)=>{
+                    VmCommand::Guest(operation,deadline,mut reply)=>{
                         if record.view.state!=SandboxState::Ready||jobs.len()>=32{let _=reply.send(Err(RuntimeError::Configuration("sandbox is busy or not ready".into())));continue;}
-                        let guest=vm.guest.clone();jobs.spawn(async move {let result=guest.request(operation,deadline).await;(reply,result)});
+                        let guest=vm.guest.clone();jobs.spawn(async move {let result=tokio::select! {result=guest.request(operation,deadline)=>result,_=reply.closed()=>Err(RuntimeError::Cancelled)};(reply,result)});
                     }
                     VmCommand::Capture(request,reply)=>{
                         if !jobs.is_empty(){let _=reply.send(Err(RuntimeError::Configuration("snapshot requires idle commands and file transfers".into())));continue;}
+                        if let Err(error)=vm.validate_capture(&request){let _=reply.send(Err(error));continue;}
                         record.view.state=SandboxState::Quiescing;if let Err(error)=manager.update(&mut record).await{let _=reply.send(Err(error));break Some("snapshot journal failed".into());}let _=views.send(record.view.clone());
                         let result=tokio::select! {_=manager.stop.cancelled()=>Err(RuntimeError::Cancelled),result=vm.capture(request)=>result};
                         match result {

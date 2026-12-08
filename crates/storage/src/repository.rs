@@ -58,10 +58,10 @@ impl SnapshotRepository {
         let mut chunks = std::collections::BTreeMap::new();
         for artifact in manifest.artifacts() {
             for chunk in &artifact.chunks {
-                if let Some(previous) = chunks.insert(chunk.id, chunk.bytes) {
-                    if previous != chunk.bytes {
-                        return Err(StorageError::Integrity("conflicting chunk lengths"));
-                    }
+                if let Some(previous) = chunks.insert(chunk.id, chunk.bytes)
+                    && previous != chunk.bytes
+                {
+                    return Err(StorageError::Integrity("conflicting chunk lengths"));
                 }
             }
         }

@@ -8,3 +8,6 @@
 *.ext4
 *.erofs
 *.snapshot
+
+__pycache__/
+*.token

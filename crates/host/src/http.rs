@@ -34,6 +34,10 @@ pub async fn serve(manager: Arc<Manager>, stop: CancellationToken) -> Result<()>
         .route("/v1/sandboxes/{id}/exec", post(execute))
         .route("/v1/sandboxes/{id}/files", get(read_file).put(write_file))
         .route("/v1/sandboxes/{id}/snapshots", post(capture))
+        .route(
+            "/v1/sandboxes/{id}/snapshot-jobs/{snapshot}",
+            get(sandbox_job),
+        )
         .route("/v1/seeds", post(seed))
         .route("/v1/snapshots/{tenant}/{id}", get(snapshot))
         .route("/v1/snapshot-jobs/{tenant}/{id}", get(job))
@@ -54,7 +58,7 @@ pub async fn serve(manager: Arc<Manager>, stop: CancellationToken) -> Result<()>
         certificate: tls.certificate,
         private_key: tls.private_key,
     });
-    dabblebox_api::server::serve(router, config.listen, tls, stop)
+    dabblebox_api::server::serve(router, config.listen, tls, config.maximum_requests, stop)
         .await
         .map_err(|error| RuntimeError::Configuration(error.to_string()))
 }
@@ -232,4 +236,22 @@ async fn cache(
         .map_err(ApiFailure::internal)?
         .ok_or_else(ApiFailure::missing)?;
     Ok(dabblebox_api::server::binary(data))
+}
+
+async fn sandbox_job(
+    State(manager): State<Arc<Manager>>,
+    Path((id, snapshot)): Path<(SandboxId, SnapshotId)>,
+) -> std::result::Result<Json<SnapshotJob>, ApiFailure> {
+    let view = manager
+        .get(id)
+        .map_err(failure)?
+        .ok_or_else(ApiFailure::missing)?;
+    let job = manager
+        .job(&view.tenant, snapshot)
+        .map_err(failure)?
+        .ok_or_else(ApiFailure::missing)?;
+    if job.sandbox != id {
+        return Err(ApiFailure::missing());
+    }
+    Ok(Json(job))
 }

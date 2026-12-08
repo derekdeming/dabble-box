@@ -41,6 +41,8 @@ pub struct Database {
     maximum_hosts: usize,
     maximum_records: usize,
     lease_ms: u64,
+    workers: Arc<tokio::sync::Semaphore>,
+    tasks: tokio_util::task::TaskTracker,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Assignment {
@@ -100,7 +102,15 @@ impl Database {
             maximum_hosts,
             maximum_records,
             lease_ms: lease_seconds * 1000,
+            workers: Arc::new(tokio::sync::Semaphore::new(4)),
+            tasks: tokio_util::task::TaskTracker::new(),
         })
+    }
+    pub async fn shutdown(&self) {
+        self.workers.close();
+        self.tasks.close();
+        self.tasks.wait().await;
+        self.pool.close().await;
     }
     pub async fn register(&self, report: HostReport, now: u64) -> Result<()> {
         report.platform.validate()?;
@@ -224,19 +234,28 @@ impl Database {
             let data = candidates;
             let manifest = snapshot.clone();
             let wanted = request.resources;
-            let (placement, remaining) = tokio::task::spawn_blocking(move || {
-                let placement = choose_host(
-                    data.iter().map(|(host, available)| PlacementCandidate {
-                        host,
-                        available: *available,
-                    }),
-                    &manifest,
-                    wanted,
-                );
-                (placement, data)
-            })
-            .await
-            .map_err(|_| Error::Worker)?;
+            let permit = self
+                .workers
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|_| Error::Capacity)?;
+            let (placement, remaining) = self
+                .tasks
+                .spawn_blocking(move || {
+                    let _permit = permit;
+                    let placement = choose_host(
+                        data.iter().map(|(host, available)| PlacementCandidate {
+                            host,
+                            available: *available,
+                        }),
+                        &manifest,
+                        wanted,
+                    );
+                    (placement, data)
+                })
+                .await
+                .map_err(|_| Error::Worker)?;
             candidates = remaining;
             let placement = placement?;
             let report = candidates

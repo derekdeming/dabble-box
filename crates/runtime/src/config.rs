@@ -20,6 +20,7 @@ pub struct HostConfig {
     pub maximum_requests: usize,
     pub maximum_records: usize,
     pub maximum_snapshot_jobs: usize,
+    pub maximum_snapshot_bytes: u64,
     pub fetch_bytes_per_second: u64,
     pub busy_penalty_per_vcpu_ms: u64,
     pub request_timeout_ms: u64,
@@ -71,6 +72,12 @@ impl HostConfig {
             || self.snapshot_timeout_ms == 0
             || self.runtime.startup_timeout_ms == 0
             || self.runtime.shutdown_timeout_ms == 0
+            || self.request_timeout_ms > 7_200_000
+            || self.snapshot_timeout_ms > 7_200_000
+            || self.runtime.startup_timeout_ms > 300_000
+            || self.runtime.shutdown_timeout_ms > 60_000
+            || self.maximum_sandboxes > 8192
+            || self.maximum_snapshot_bytes == 0
         {
             return Err(RuntimeError::Configuration(
                 "host limits and deadlines must be positive and bounded".into(),

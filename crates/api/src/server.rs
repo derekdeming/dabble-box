@@ -227,46 +227,120 @@ pub async fn serve(
     router: Router,
     address: SocketAddr,
     tls: Option<TlsConfig>,
+    maximum_connections: usize,
     stop: CancellationToken,
 ) -> Result<(), ApiFailure> {
-    if let Some(tls) = tls {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let config =
-            axum_server::tls_rustls::RustlsConfig::from_pem_file(tls.certificate, tls.private_key)
-                .await
-                .map_err(ApiFailure::internal)?;
-        let handle = axum_server::Handle::new();
-        let shutdown = handle.clone();
-        let watcher = tokio::spawn(async move {
-            stop.cancelled().await;
-            shutdown.graceful_shutdown(Some(Duration::from_secs(30)));
-        });
-        let result = axum_server::bind_rustls(address, config)
-            .handle(handle)
-            .serve(router.into_make_service())
-            .await
-            .map_err(ApiFailure::internal);
-        watcher.abort();
-        let _ = watcher.await;
-        result
-    } else {
-        if !address.ip().is_loopback() {
-            return Err(ApiFailure::invalid("remote listeners require TLS"));
+    if maximum_connections == 0 || maximum_connections > 65536 {
+        return Err(ApiFailure::invalid("invalid connection limit"));
+    }
+    if tls.is_none() && !address.ip().is_loopback() {
+        return Err(ApiFailure::invalid("remote listeners require TLS"));
+    }
+    let tls = match tls {
+        Some(config) => Some(load_tls(config).await?),
+        None => None,
+    };
+    let listener = tokio::net::TcpListener::bind(address)
+        .await
+        .map_err(ApiFailure::internal)?;
+    let slots = Arc::new(Semaphore::new(maximum_connections));
+    let mut connections = tokio::task::JoinSet::new();
+    let outcome = loop {
+        tokio::select! {
+            _ = stop.cancelled() => break Ok(()),
+            Some(result) = connections.join_next(), if !connections.is_empty() => {
+                if let Err(error) = result { tracing::error!(error=%error, "HTTP connection worker failed"); }
+            }
+            accepted = listener.accept() => {
+                let (stream, _) = match accepted { Ok(value) => value, Err(error) => break Err(ApiFailure::internal(error)) };
+                let Ok(permit) = slots.clone().try_acquire_owned() else { continue; };
+                let router = router.clone(); let tls = tls.clone(); let stopping = stop.clone();
+                connections.spawn(async move {
+                    let _permit = permit;
+                    if let Some(acceptor) = tls {
+                        let stream = tokio::select! { _ = stopping.cancelled() => return, result = tokio::time::timeout(Duration::from_secs(5), acceptor.accept(stream)) => match result { Ok(Ok(stream)) => stream, _ => return } };
+                        connection(stream, router, stopping).await;
+                    } else { connection(stream, router, stopping).await; }
+                });
+            }
         }
-        let listener = tokio::net::TcpListener::bind(address)
+    };
+    stop.cancel();
+    while connections.join_next().await.is_some() {}
+    outcome
+}
+async fn load_tls(config: TlsConfig) -> Result<tokio_rustls::TlsAcceptor, ApiFailure> {
+    for path in [&config.certificate, &config.private_key] {
+        if tokio::fs::metadata(path)
             .await
-            .map_err(ApiFailure::internal)?;
-        axum::serve(listener, router)
-            .with_graceful_shutdown(stop.cancelled_owned())
+            .map_err(ApiFailure::internal)?
+            .len()
+            > 1024 * 1024
+        {
+            return Err(ApiFailure::invalid("TLS file exceeds size limit"));
+        }
+    }
+    let certificate = tokio::fs::read(config.certificate)
+        .await
+        .map_err(ApiFailure::internal)?;
+    let key = Zeroizing::new(
+        tokio::fs::read(config.private_key)
             .await
-            .map_err(ApiFailure::internal)
+            .map_err(ApiFailure::internal)?,
+    );
+    let certificates = rustls_pemfile::certs(&mut certificate.as_slice())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(ApiFailure::internal)?;
+    let key = rustls_pemfile::private_key(&mut key.as_slice())
+        .map_err(ApiFailure::internal)?
+        .ok_or_else(|| ApiFailure::invalid("TLS private key missing"))?;
+    let mut server = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(ApiFailure::internal)?
+    .with_no_client_auth()
+    .with_single_cert(certificates, key)
+    .map_err(ApiFailure::internal)?;
+    server.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(tokio_rustls::TlsAcceptor::from(Arc::new(server)))
+}
+async fn connection<I>(stream: I, router: Router, stop: CancellationToken)
+where
+    I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    use hyper_util::{
+        rt::{TokioExecutor, TokioIo, TokioTimer},
+        server::conn::auto::Builder,
+        service::TowerToHyperService,
+    };
+    let mut builder = Builder::new(TokioExecutor::new());
+    builder
+        .http1()
+        .timer(TokioTimer::new())
+        .header_read_timeout(Duration::from_secs(5))
+        .max_buf_size(32 * 1024);
+    builder
+        .http2()
+        .timer(TokioTimer::new())
+        .max_concurrent_streams(16)
+        .max_header_list_size(16 * 1024)
+        .keep_alive_interval(Duration::from_secs(15))
+        .keep_alive_timeout(Duration::from_secs(5));
+    let connection = builder
+        .serve_connection_with_upgrades(TokioIo::new(stream), TowerToHyperService::new(router));
+    tokio::pin!(connection);
+    tokio::select! {
+        result = &mut connection => { if let Err(error) = result { tracing::debug!(error=%error, "HTTP connection closed"); } }
+        _ = stop.cancelled() => { connection.as_mut().graceful_shutdown(); let _ = tokio::time::timeout(Duration::from_secs(30), connection).await; }
     }
 }
 
 pub fn binary(data: impl Into<bytes::Bytes>) -> Response {
-    Response::builder()
-        .status(StatusCode::OK)
-        .header("content-type", "application/octet-stream")
-        .body(Body::from(data.into()))
-        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+    let mut response = Response::new(Body::from(data.into()));
+    response.headers_mut().insert(
+        "content-type",
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    response
 }

@@ -22,7 +22,7 @@ jobs:
       - name: Install pinned Rust
         run: rustup toolchain install 1.92.0 --profile minimal --component rustfmt --component clippy
       - name: Compile Linux adapters
-        run: cargo check --locked -p dabblebox-runtime -p dabblebox-guest -p dabblebox-api -p dabblebox-host -p dabblebox-control --all-targets
+        run: cargo check --locked -p dabblebox-runtime -p dabblebox-guest -p dabblebox-api -p dabblebox-host -p dabblebox-control -p dabblebox-cli --all-targets
       - name: Check core contracts
         run: cargo test --locked -p dabblebox-core --test contracts
       - name: Check storage integrity
@@ -31,3 +31,16 @@ jobs:
         run: cargo test --locked -p dabblebox-runtime --test io
       - name: Check persistent reservations and placement
         run: cargo test --locked -p dabblebox-control --test reservations
+      - name: Check HTTP admission and deadlines
+        run: cargo test --locked -p dabblebox-api --test admission
+      - name: Check Linux disk and sparse memory contracts
+        run: cargo test --locked -p dabblebox-runtime --test disk
+      - name: Check formatting
+        run: cargo fmt --all --check
+      - name: Lint portable service crates
+        run: cargo clippy --locked -p dabblebox-core -p dabblebox-storage -p dabblebox-api -p dabblebox-control -p dabblebox-cli --all-targets -- -D warnings
+      - name: Check build tooling and guest configuration
+        run: |
+          python3 -m py_compile tools/*.py
+          bash -n tools/*.sh
+          cargo run --locked -p dabblebox-guest -- --config examples/guest.toml --check-config
