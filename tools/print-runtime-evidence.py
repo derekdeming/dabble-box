@@ -9,7 +9,7 @@ import sys
 
 root = Path(sys.argv[1])
 if root.is_dir():
-    files = [root / name for name in ["report.json", "burst.json", "host.log", "control.log"]]
+    files = [root / name for name in ["report.json", "burst.json", "node-burst.json", "host.log", "control.log"]]
     files += sorted((root / "private-console-tails").glob("*.log"))[:8]
     for path in files:
         if path.is_file():

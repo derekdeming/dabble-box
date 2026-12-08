@@ -2,7 +2,7 @@
 
 Builds, portable contract tests, kernel adapter tests and actual microVM experiments answer different questions. Keep their evidence separate.
 
-The [2026-12-08 baseline](results/2026-12-08/README.md) records a successful real Firecracker run, exact workflow/commit links and the raw four-sandbox burst measurements.
+The [four-guest validation run](results/2026-12-08/README.md) records the x86 workflow and raw samples. The [ARM64 results](results/2026-12-08/arm64.md) cover 100 simultaneous starts, fork readiness and durable snapshots.
 
 ## Focused automated checks
 
@@ -44,17 +44,27 @@ Installed host/control services must be stopped first. The script needs the gene
 ```sh
 dabblebox --config client.toml benchmark --tenant default \
   --snapshot SNAPSHOT_UUID --count 100 --concurrency 100 \
-  --label warm-single-host --output burst.json
+  --workload node-version --label warm-node-100 --output burst.json
 ```
 
-Sandboxes stay allocated until every attempt reaches its first guest command or fails; cleanup follows the measured burst. The report records each request's start offset, API-to-ready latency, API-to-first-successful-command latency, errors and cleanup errors. The initial command is `/bin/true` in the guest workspace. Timings include the client, API and network path. The CLI records failures and returns unsuccessfully when any create, first command or cleanup fails. Sandbox IDs remain available for investigation; TTLs are a second bound on uncertain creates, not evidence that cleanup occurred.
+**100-way time to interactive (TTI)** starts at each client's create request and ends when the client receives a successful `node -v` response. The CLI checks the exit status and the returned version. Each guest stays allocated until all attempts finish. Cleanup runs after the timing window. The default workload, `noop`, runs `/bin/true` for the four-way smoke test.
 
-Compare cold and warm runs with the same snapshot, client location, host resources, occupancy and concurrency. Record host CPU/RAM/kernel, filesystem, VMM/kernel hashes, object-store region, network distance and cache state. Report median, p95, p99 and failure count across repeated runs, including total time until all successful sandboxes are interactive. A median alone hides the tail. The report does not fabricate a bar at the reference system’s latency.
+| Report field | What it measures |
+| --- | --- |
+| `first_command` | Exact guest command and arguments |
+| `summary.tti_p50_ms` | Median TTI among successful attempts |
+| `summary.tti_p95_ms`, `summary.tti_p99_ms` | Nearest-rank TTI among successful attempts |
+| `summary.succeeded`, `summary.attempted` | Count of guests that returned the expected result and total attempts |
+| `summary.all_interactive_ms` | Time from burst start until every first command succeeds. A failed attempt makes this field `null`. |
+| `summary.cleanup_failures` | Count of deletes that returned an error |
 
-The [ComputeSDK burst benchmark](https://www.computesdk.com/benchmarks/sandboxes/burst-tti) is a reference for burst methodology. Its provider results are not directly comparable until workload, timing boundaries, cache state and client placement match.
-
+The report also keeps the raw samples, errors, sandbox IDs, request start offsets and create-to-ready times. A create, command or cleanup failure makes the CLI exit unsuccessfully after it writes the report. For repeat runs, record the guest image, resource allocation, host CPU/kernel, VMM, filesystem, durable store, host occupancy, cache state and client location. The reference workload launches 100 sandboxes together and runs Node. [ComputeSDK benchmark source](https://github.com/computesdk/benchmarks/blob/c211311c311cd7ad3f84d38e78b043ac3280d7fe/benchmarks/sandbox/tti.bench.ts)
 
 Set `RUST_LOG=dabblebox_control=debug` on the controller to record successful create and command timings in microseconds. A create record measures manifest lookup, capacity reservation, the host create call, and the ready-state database write. A command record measures the assignment lookup and the host call. Use the sandbox ID and host ID to compare requests from the same burst.
+
+### Snapshot timing
+
+Start the **durable snapshot** timer when the client requests capture. Stop it when the job reports `Ready` after the manifest and authenticated READY marker reach durable storage. Measure **VM pause** from the VMM's pause completion to its resume completion. Also record whether a restored child verifies a disk write and live process state. A first-command time, file ingestion time or workspace-only checkpoint measures a different operation.
 
 ## Before a production release
 
