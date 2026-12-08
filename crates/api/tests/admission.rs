@@ -100,3 +100,50 @@ async fn admission_rejects_excess_work_and_deadlines_release_the_slot() {
         StatusCode::GATEWAY_TIMEOUT
     );
 }
+
+#[tokio::test]
+async fn clients_for_the_same_host_reuse_connections_and_keep_their_deadlines()
+-> Result<(), Box<dyn std::error::Error>> {
+    use axum::{extract::ConnectInfo, routing::get};
+    use dabblebox_api::{ApiTransport, client::ClientError};
+    use std::{future::pending, net::SocketAddr};
+    use tokio::net::TcpListener;
+
+    let token = Token::new("p".repeat(32))?;
+    let router = Auth::new(token.clone(), 4, Duration::from_secs(5))?.protect(
+        Router::new()
+            .route(
+                "/v1/peer",
+                get(|ConnectInfo(peer): ConnectInfo<SocketAddr>| async move { Json(peer.port()) }),
+            )
+            .route("/v1/blocked", get(pending::<Json<u16>>)),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+    });
+
+    let transport = ApiTransport::new(token)?;
+    let peer = transport
+        .for_endpoint(&origin, Duration::from_secs(5))?
+        .get::<u16>("/v1/peer")
+        .await?;
+    let client = transport.for_endpoint(&origin, Duration::from_secs(2))?;
+    assert_eq!(client.get::<u16>("/v1/peer").await?, peer);
+    let short = transport.for_endpoint(&origin, Duration::from_millis(80))?;
+    let result =
+        tokio::time::timeout(Duration::from_secs(2), short.get::<u16>("/v1/blocked")).await?;
+    assert!(matches!(result, Err(ClientError::Transport(e)) if e.is_timeout()));
+    assert!(
+        transport
+            .for_endpoint("http://example.invalid", Duration::from_secs(1))
+            .is_err()
+    );
+    server.abort();
+    Ok(())
+}

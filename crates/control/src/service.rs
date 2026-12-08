@@ -7,7 +7,7 @@ use axum::{
     extract::{Path, Query, State},
     routing::{get, post, put},
 };
-use dabblebox_api::{ApiClient, ApiFailure, Auth, Token};
+use dabblebox_api::{ApiClient, ApiFailure, ApiTransport, Auth, Token};
 use dabblebox_core::{
     SandboxId, SnapshotId, TenantId,
     placement::HostReport,
@@ -20,7 +20,7 @@ use dabblebox_storage::SnapshotRepository;
 use serde::Deserialize;
 use std::{
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -28,12 +28,13 @@ use uuid::Uuid;
 struct Control {
     database: Database,
     repository: SnapshotRepository,
-    host_token: Token,
+    host_transport: ApiTransport,
     deadline: Duration,
 }
 impl Control {
     fn client(&self, assignment: &Assignment) -> Result<ApiClient, ApiFailure> {
-        ApiClient::new(&assignment.endpoint, self.host_token.clone(), self.deadline)
+        self.host_transport
+            .for_endpoint(&assignment.endpoint, self.deadline)
             .map_err(ApiFailure::internal)
     }
     async fn observe(&self, id: SandboxId) -> Result<SandboxView, ApiFailure> {
@@ -63,12 +64,12 @@ pub async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     )
     .await?;
     let repository = config.storage.open().await?;
-    let host_token = Token::load(&config.host_token_file).await?;
+    let host_transport = ApiTransport::new(Token::load(&config.host_token_file).await?)?;
     let deadline = Duration::from_millis(config.request_timeout_ms);
     let control = Arc::new(Control {
         database,
         repository,
-        host_token,
+        host_transport,
         deadline,
     });
     let api = Auth::new(
@@ -123,7 +124,7 @@ pub async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
                 let owner = &owner;
                 async move {
                     let result = async {
-                        let client = ApiClient::new(&assignment.endpoint, owner.host_token.clone(), Duration::from_secs(5))?;
+                        let client = owner.host_transport.for_endpoint(&assignment.endpoint, Duration::from_secs(5))?;
                         if now().is_ok_and(|now| now >= assignment.view.expires_unix_ms) {
                             client.request::<(), SandboxView>(reqwest::Method::DELETE, &format!("/v1/sandboxes/{}", assignment.view.id), None, Uuid::new_v4()).await
                         } else { client.get(&format!("/v1/sandboxes/{}", assignment.view.id)).await }
@@ -189,12 +190,10 @@ async fn register(
     Json(report): Json<HostReport>,
 ) -> Result<Json<Acknowledged>, ApiFailure> {
     // Registration is privileged; origins are still validated before persisting routing metadata.
-    ApiClient::new(
-        &report.endpoint,
-        control.host_token.clone(),
-        control.deadline,
-    )
-    .map_err(|_| ApiFailure::invalid("invalid host endpoint"))?;
+    control
+        .host_transport
+        .for_endpoint(&report.endpoint, control.deadline)
+        .map_err(|_| ApiFailure::invalid("invalid host endpoint"))?;
     control
         .database
         .register(report, now()?)
@@ -207,16 +206,19 @@ async fn create(
     Extension(request_id): Extension<Uuid>,
     Json(request): Json<CreateSandbox>,
 ) -> Result<Json<SandboxView>, ApiFailure> {
+    let start = Instant::now();
     let manifest = control
         .repository
         .load(&request.tenant, request.snapshot)
         .await
         .map_err(ApiFailure::internal)?;
+    let loaded = Instant::now();
     let assignment = control
         .database
         .reserve(request, manifest, now()?)
         .await
         .map_err(database_error)?;
+    let reserved = Instant::now();
     let view = control
         .client(&assignment)?
         .request(
@@ -227,11 +229,21 @@ async fn create(
         )
         .await
         .map_err(upstream_error)?;
+    let host_ready = Instant::now();
     control
         .database
         .update(&view)
         .await
         .map_err(database_error)?;
+    tracing::debug!(
+        sandbox = %view.id,
+        host = %view.host,
+        manifest_us = (loaded - start).as_micros(),
+        reservation_us = (reserved - loaded).as_micros(),
+        host_create_us = (host_ready - reserved).as_micros(),
+        record_ready_us = host_ready.elapsed().as_micros(),
+        "sandbox create timings"
+    );
     Ok(Json(view))
 }
 async fn inspect(
@@ -293,23 +305,31 @@ async fn execute(
     request
         .validate()
         .map_err(|error| ApiFailure::invalid(error.to_string()))?;
+    let start = Instant::now();
     let assignment = control
         .database
         .assignment(id)
         .await
         .map_err(database_error)?;
-    Ok(Json(
-        control
-            .client(&assignment)?
-            .request(
-                reqwest::Method::POST,
-                &format!("/v1/sandboxes/{id}/exec"),
-                Some(&request),
-                request_id,
-            )
-            .await
-            .map_err(upstream_error)?,
-    ))
+    let routed = Instant::now();
+    let result = control
+        .client(&assignment)?
+        .request(
+            reqwest::Method::POST,
+            &format!("/v1/sandboxes/{id}/exec"),
+            Some(&request),
+            request_id,
+        )
+        .await
+        .map_err(upstream_error)?;
+    tracing::debug!(
+        sandbox = %id,
+        host = %assignment.view.host,
+        assignment_us = (routed - start).as_micros(),
+        host_exec_us = routed.elapsed().as_micros(),
+        "sandbox command timings"
+    );
+    Ok(Json(result))
 }
 async fn write_file(
     State(control): State<Arc<Control>>,
