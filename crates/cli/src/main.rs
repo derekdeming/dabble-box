@@ -251,9 +251,19 @@ async fn main() -> Result<()> {
             concurrency,
             output,
             label,
+            workload,
         } => {
             let request = operations::create_request(&client, create).await?;
-            benchmark::run(&client, request, count, concurrency, &output, label).await?;
+            benchmark::run(
+                &client,
+                request,
+                count,
+                concurrency,
+                &output,
+                label,
+                workload,
+            )
+            .await?;
         }
     }
     Ok(())

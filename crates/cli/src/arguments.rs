@@ -97,7 +97,15 @@ pub enum Action {
         output: PathBuf,
         #[arg(long)]
         label: String,
+        /// Command to run and verify in each guest.
+        #[arg(long, value_enum, default_value_t = Workload::Noop)]
+        workload: Workload,
     },
+}
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Workload {
+    Noop,
+    NodeVersion,
 }
 #[derive(Clone, Args)]
 pub struct Create {

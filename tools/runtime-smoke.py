@@ -148,6 +148,16 @@ def main() -> None:
         registrar.request("PUT", "/v1/hosts", host.request("GET", "/v1/host"))
         subprocess.run([*cli, "benchmark", "--tenant", seed["tenant"], "--snapshot", warm_seed["snapshot"], "--count", "4", "--concurrency", "4", "--label", "warm-four-sandboxes-control-api", "--output", str(args.report / "burst.json")], check=True, stdout=subprocess.DEVNULL, timeout=300)
         report["checks"].append("four-sandbox CLI burst reaches the first guest command and cleans up")
+        node_burst = args.report / "node-burst.json"
+        subprocess.run([
+            *cli, "benchmark", "--tenant", seed["tenant"], "--snapshot", warm_seed["snapshot"],
+            "--count", "4", "--concurrency", "4", "--workload", "node-version",
+            "--label", "warm-four-node-version", "--output", str(node_burst),
+        ], check=True, stdout=subprocess.DEVNULL, timeout=300)
+        measured = json.loads(node_burst.read_text())
+        if measured["first_command"] != ["node", "-v"] or measured["summary"]["succeeded"] != 4:
+            raise AssertionError("Node burst did not verify all four version responses")
+        report["checks"].append("four sandboxes returned a valid Node version through the CLI")
         report["complete"] = True
     finally:
         try:
