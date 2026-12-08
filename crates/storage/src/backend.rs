@@ -42,7 +42,10 @@ impl Backend {
         let store: Arc<dyn ObjectStore> = match config {
             BackendConfig::Directory { path } => {
                 tokio::fs::create_dir_all(path).await?;
-                Arc::new(LocalFileSystem::new_with_prefix(path)?)
+                Arc::new(
+                    LocalFileSystem::new_with_prefix(path)
+                        .map_err(|e| StorageError::object("setup", e))?,
+                )
             }
             BackendConfig::S3 {
                 bucket,
@@ -77,7 +80,11 @@ impl Backend {
                     }
                     builder = builder.with_endpoint(endpoint);
                 }
-                Arc::new(builder.build()?)
+                Arc::new(
+                    builder
+                        .build()
+                        .map_err(|e| StorageError::object("setup", e))?,
+                )
             }
         };
         Ok(Self { store, timeout })
@@ -87,14 +94,18 @@ impl Backend {
             let result = match self.store.get(&Path::from(path)).await {
                 Ok(result) => result,
                 Err(object_store::Error::NotFound { .. }) => return Ok(None),
-                Err(error) => return Err(error.into()),
+                Err(error) => return Err(StorageError::object("GET", error)),
             };
             if result.meta.size > limit as u64 {
                 return Err(StorageError::Integrity("object exceeds its size limit"));
             }
             let mut stream = result.into_stream();
             let mut bytes = Vec::new();
-            while let Some(part) = stream.try_next().await? {
+            while let Some(part) = stream
+                .try_next()
+                .await
+                .map_err(|e| StorageError::object("GET body", e))?
+            {
                 if part.len() > limit.saturating_sub(bytes.len()) {
                     return Err(StorageError::Integrity(
                         "object stream exceeds its size limit",
@@ -133,7 +144,7 @@ impl Backend {
                         Err(StorageError::Conflict)
                     }
                 }
-                Err(error) => Err(error.into()),
+                Err(error) => Err(StorageError::object("conditional PUT", error)),
             }
         })
         .await

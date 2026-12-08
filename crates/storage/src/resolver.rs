@@ -1,3 +1,6 @@
+mod writer;
+pub use writer::ChunkWriter;
+
 use crate::{
     Result, StorageError,
     backend::Backend,
@@ -5,7 +8,10 @@ use crate::{
     crypto::{ENVELOPE_OVERHEAD, RootKey},
 };
 use bytes::Bytes;
-use dabblebox_core::{CHUNK_BYTES, ChunkId, TenantId, manifest::Artifact};
+use dabblebox_core::{
+    CHUNK_BYTES, ChunkId, TenantId,
+    manifest::{Artifact, Chunk},
+};
 use futures::StreamExt;
 use moka::future::Cache;
 use serde::{Deserialize, Serialize};
@@ -16,10 +22,7 @@ use std::{
     },
     time::Duration,
 };
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    sync::Semaphore,
-};
+use tokio::{io::AsyncWriteExt, sync::Semaphore};
 use tokio_util::task::TaskTracker;
 
 pub const CHUNK_KIND: u8 = 1;
@@ -141,47 +144,8 @@ impl ChunkResolver {
         format!("v1/{tenant}/chunks/{id}")
     }
 
-    pub async fn put_chunk(
-        &self,
-        tenant: &TenantId,
-        plaintext: Bytes,
-    ) -> Result<dabblebox_core::manifest::Chunk> {
-        if self.closed.load(Ordering::Acquire) {
-            return Err(StorageError::Worker);
-        }
-        tokio::time::timeout(self.deadline, async {
-            let _permit = self
-                .requests
-                .clone()
-                .acquire_owned()
-                .await
-                .map_err(|_| StorageError::Worker)?;
-            let count = plaintext.len();
-            let key = self.keys.tenant(tenant)?;
-            let (id, encoded) = self
-                .blocking(move || key.seal(CHUNK_KIND, &plaintext, CHUNK_BYTES))
-                .await?;
-            let encoded = Bytes::from(encoded);
-            self.durable
-                .put_immutable(&Self::chunk_path(tenant, id), encoded.clone())
-                .await?;
-            self.verify_durable(tenant, id, count as u32).await?;
-            self.disk
-                .insert(
-                    ChunkKey {
-                        tenant: tenant.clone(),
-                        id,
-                    },
-                    encoded,
-                )
-                .await?;
-            Ok(dabblebox_core::manifest::Chunk {
-                id,
-                bytes: count as u32,
-            })
-        })
-        .await
-        .map_err(|_| StorageError::Deadline)?
+    pub async fn put_chunk(&self, tenant: &TenantId, plaintext: Bytes) -> Result<Chunk> {
+        self.writer(tenant)?.put_chunk(plaintext).await
     }
 
     pub async fn verify_durable(
@@ -317,28 +281,7 @@ impl ChunkResolver {
         self.disk.sketch(512 * 1024)
     }
     pub async fn ingest_file(&self, tenant: &TenantId, path: &std::path::Path) -> Result<Artifact> {
-        let mut file = tokio::fs::File::open(path).await?;
-        let expected = file.metadata().await?.len();
-        if expected == 0 {
-            return Err(StorageError::Integrity("empty artifact"));
-        }
-        let mut chunks = Vec::new();
-        let mut total = 0_u64;
-        while total < expected {
-            let count = (expected - total).min(CHUNK_BYTES as u64) as usize;
-            let mut data = vec![0; count];
-            file.read_exact(&mut data).await?;
-            chunks.push(self.put_chunk(tenant, Bytes::from(data)).await?);
-            total += count as u64;
-        }
-        let mut extra = [0];
-        if file.read(&mut extra).await? != 0 {
-            return Err(StorageError::Integrity("artifact changed during capture"));
-        }
-        Ok(Artifact {
-            bytes: total,
-            chunks,
-        })
+        self.writer(tenant)?.ingest_file(path).await
     }
     pub async fn shutdown(&self) {
         self.closed.store(true, Ordering::Release);

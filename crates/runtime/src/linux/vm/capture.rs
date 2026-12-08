@@ -145,22 +145,16 @@ impl VirtualMachine {
 }
 impl CapturedSnapshot {
     pub async fn publish(self, repository: &SnapshotRepository) -> Result<SnapshotManifest> {
+        let mut writer = repository.chunks.writer(&self.tenant)?;
         let memory = match self.memory {
-            CapturedArtifact::File(path) => {
-                repository.chunks.ingest_file(&self.tenant, &path).await?
-            }
-            CapturedArtifact::Changed(changed) => changed.publish().await?,
+            CapturedArtifact::File(path) => writer.ingest_file(&path).await?,
+            CapturedArtifact::Changed(changed) => changed.publish(&mut writer).await?,
         };
         let disk = match self.disk {
-            CapturedArtifact::File(path) => {
-                repository.chunks.ingest_file(&self.tenant, &path).await?
-            }
-            CapturedArtifact::Changed(changed) => changed.publish().await?,
+            CapturedArtifact::File(path) => writer.ingest_file(&path).await?,
+            CapturedArtifact::Changed(changed) => changed.publish(&mut writer).await?,
         };
-        let state = repository
-            .chunks
-            .ingest_file(&self.tenant, &self.state)
-            .await?;
+        let state = writer.ingest_file(&self.state).await?;
         let manifest = SnapshotManifest {
             version: MANIFEST_VERSION,
             id: self.id,

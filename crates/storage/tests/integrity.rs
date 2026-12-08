@@ -1,11 +1,13 @@
 #![allow(clippy::unwrap_used)]
+mod publication;
+
 use bytes::Bytes;
 use dabblebox_core::{
     CHUNK_BYTES, SnapshotId, TenantId,
     manifest::{Artifact, MANIFEST_VERSION, Platform, SnapshotManifest},
 };
 use dabblebox_storage::{
-    SnapshotRepository,
+    SnapshotRepository, StorageError,
     backend::{Backend, BackendConfig},
     cache::DiskCache,
     crypto::RootKey,
@@ -130,12 +132,53 @@ async fn cold_cross_chunk_reads_return_exact_bytes_and_reject_missing_or_corrupt
         .path()
         .join("objects")
         .join(ChunkResolver::chunk_path(&tenant, last.id));
-    tokio::fs::write(object, b"corrupt").await.unwrap();
+    tokio::fs::write(&object, b"corrupt").await.unwrap();
     let cold = resolver(&directory.path().join("cold"), backend, 9).await;
     assert!(cold.get_chunk(&tenant, last.id).await.is_err());
+    tokio::fs::remove_file(object).await.unwrap();
+    assert!(
+        cold.get_chunk(&tenant, last.id)
+            .await
+            .unwrap_err()
+            .is_not_found()
+    );
     cold.shutdown().await;
     reader.shutdown().await;
     writer.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_writer_reuses_chunks_across_files_for_one_capture_and_tenant() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, backend, server) = publication::Store::start().await;
+    let chunks = resolver(directory.path(), backend, 9).await;
+    let disk = directory.path().join("disk");
+    let state = directory.path().join("state");
+    std::fs::File::create(&disk)
+        .unwrap()
+        .set_len(CHUNK_BYTES as u64 + 23)
+        .unwrap();
+    std::fs::write(&state, [0; 23]).unwrap();
+    let alpha = "alpha".parse().unwrap();
+    let mut writer = chunks.writer(&alpha).unwrap();
+    let disk = writer.ingest_file(&disk).await.unwrap();
+    assert_ne!(disk.chunks[0].id, disk.chunks[1].id);
+    assert_eq!(store.lock().unwrap().requests(), 4);
+    assert_eq!(
+        writer.ingest_file(&state).await.unwrap().chunks,
+        [disk.chunks[1].clone()]
+    );
+    assert_eq!(store.lock().unwrap().requests(), 4);
+
+    let beta = "beta".parse().unwrap();
+    let other = chunks.ingest_file(&beta, &state).await.unwrap();
+    assert_ne!(other.chunks[0].id, disk.chunks[1].id);
+    assert_eq!(store.lock().unwrap().requests(), 6);
+    let retried = chunks.ingest_file(&alpha, &state).await.unwrap();
+    assert_eq!(retried.chunks, [disk.chunks[1].clone()]);
+    assert_eq!(store.lock().unwrap().requests(), 9);
+    chunks.shutdown().await;
+    server.abort();
 }
 
 #[tokio::test]
@@ -199,16 +242,44 @@ async fn publication_requires_all_durable_data_and_ready_authentication() {
     assert!(repository.load(&tenant, id).await.is_err());
     let mut invalid = manifest.clone();
     invalid.state.chunks[0].id.0 = [0; 32];
-    assert!(repository.publish(invalid).await.is_err());
-    assert!(
-        backend
-            .read(
-                &format!("{}/READY", SnapshotRepository::prefix(&tenant, id)),
-                4096
-            )
-            .await
-            .unwrap()
-            .is_none()
+    assert!(matches!(
+        repository.publish(invalid).await,
+        Err(StorageError::NotFound)
+    ));
+    let path = directory
+        .path()
+        .join("objects")
+        .join(ChunkResolver::chunk_path(
+            &tenant,
+            manifest.state.chunks[0].id,
+        ));
+    let original = tokio::fs::read(&path).await.unwrap();
+    tokio::fs::write(&path, b"corrupt").await.unwrap();
+    assert!(matches!(
+        repository.publish(manifest.clone()).await,
+        Err(StorageError::Integrity(_))
+    ));
+    let prefix = SnapshotRepository::prefix(&tenant, id);
+    for record in ["manifest", "READY"] {
+        assert!(
+            backend
+                .read(&format!("{prefix}/{record}"), 4096)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    let mut retry = chunks.writer(&tenant).unwrap();
+    for _ in 0..2 {
+        assert!(matches!(
+            retry.put_chunk(Bytes::from_static(b"state")).await,
+            Err(StorageError::Conflict)
+        ));
+    }
+    tokio::fs::write(&path, original).await.unwrap();
+    assert_eq!(
+        retry.put_chunk(Bytes::from_static(b"state")).await.unwrap(),
+        manifest.state.chunks[0]
     );
     repository.publish(manifest.clone()).await.unwrap();
     let cold = resolver(&directory.path().join("reader"), backend.clone(), 11).await;

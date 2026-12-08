@@ -17,8 +17,13 @@ pub enum StorageError {
     Contract(#[from] dabblebox_core::ContractError),
     #[error("local storage I/O failed")]
     Io(#[from] std::io::Error),
-    #[error("object store operation failed")]
-    Object(#[source] object_store::Error),
+    #[error("object store {operation} failed ({reason})")]
+    Object {
+        operation: &'static str,
+        reason: String,
+        #[source]
+        source: object_store::Error,
+    },
     #[error("peer request failed")]
     Peer(#[source] reqwest::Error),
     #[error("peer returned HTTP {0}")]
@@ -41,13 +46,44 @@ pub enum StorageError {
     Shared(std::sync::Arc<StorageError>),
 }
 
-impl From<object_store::Error> for StorageError {
-    fn from(error: object_store::Error) -> Self {
-        Self::Object(error)
-    }
-}
-
 impl StorageError {
+    fn object(operation: &'static str, source: object_store::Error) -> Self {
+        use object_store::Error;
+        use std::error::Error as _;
+        // Job errors are visible to callers. Only expose typed categories from the store.
+        let reason = match &source {
+            Error::PermissionDenied { .. } => "permission denied",
+            Error::Unauthenticated { .. } => "unauthenticated",
+            Error::AlreadyExists { .. } => "already exists",
+            Error::NotFound { .. } => "not found",
+            Error::Precondition { .. } => "precondition failed",
+            Error::NotModified { .. } => "not modified",
+            Error::InvalidPath { .. } => "invalid path",
+            Error::NotSupported { .. } | Error::NotImplemented { .. } => "unsupported operation",
+            Error::UnknownConfigurationKey { .. } => "invalid configuration",
+            Error::JoinError { .. } => "worker failed",
+            _ => "backend error",
+        };
+        let mut reason = reason.to_owned();
+        let mut cause = source.source();
+        while let Some(error) = cause {
+            if let Some(http) = error.downcast_ref::<object_store::client::HttpError>() {
+                reason = format!("{reason}, transport {:?}", http.kind());
+                break;
+            }
+            if let Some(io) = error.downcast_ref::<std::io::Error>() {
+                reason = format!("{reason}, I/O {:?}", io.kind());
+                break;
+            }
+            cause = error.source();
+        }
+        Self::Object {
+            operation,
+            reason,
+            source,
+        }
+    }
+
     pub fn is_not_found(&self) -> bool {
         match self {
             Self::NotFound => true,

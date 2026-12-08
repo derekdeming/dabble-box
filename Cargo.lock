@@ -866,6 +866,7 @@ name = "dabblebox-storage"
 version = "0.1.0"
 dependencies = [
  "aes-gcm-siv",
+ "axum",
  "bytes",
  "dabblebox-core",
  "futures",
@@ -873,6 +874,7 @@ dependencies = [
  "hkdf",
  "hmac",
  "moka",
+ "nix 0.30.1",
  "object_store",
  "reqwest 0.12.28",
  "serde",
