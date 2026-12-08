@@ -1,0 +1,56 @@
+name: Linux microVM validation
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  CARGO_BUILD_JOBS: 8
+jobs:
+  runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check real kernel devices before building
+        run: |
+          uname -a
+          lscpu
+          free -h
+          sudo modprobe fuse
+          sudo modprobe ublk_drv
+          for device in kvm userfaultfd ublk-control fuse; do
+            test -c "/dev/$device" || { echo "Required device unavailable: /dev/$device"; exit 1; }
+          done
+          test -f /sys/fs/cgroup/cgroup.controllers
+      - name: Install build prerequisites
+        run: sudo apt-get update && sudo apt-get install -y clang libclang-dev pkg-config libudev-dev build-essential bc bison flex libssl-dev libelf-dev debootstrap erofs-utils e2fsprogs xfsprogs curl ripgrep
+      - name: Build pinned Rust binaries
+        run: |
+          rustup toolchain install 1.92.0 --profile minimal
+          cargo build --release --locked -p dabblebox-host -p dabblebox-control -p dabblebox-guest -p dabblebox-cli
+      - name: Build pinned kernel and layered image
+        run: |
+          tools/install-firecracker.sh .local/firecracker
+          tools/build-kernel.sh .local/kernel
+          mkdir -p .local/empty-repository .local/empty-changes
+          sudo tools/build-image.py --output .local/image --guest-binary target/release/dabblebox-guest --guest-config examples/guest.toml --repository .local/empty-repository --changes .local/empty-changes
+      - name: Prepare a dedicated disposable reflink filesystem
+        run: |
+          truncate -s 12G .local/runtime.xfs
+          mkfs.xfs -f -m reflink=1 .local/runtime.xfs
+          sudo mkdir -m 700 /tmp/dabblebox-runtime
+          sudo mount -o loop .local/runtime.xfs /tmp/dabblebox-runtime
+          sudo chmod 700 /tmp/dabblebox-runtime
+          sudo tools/configure-local.py --output /tmp/dabblebox-config --state-root /tmp/dabblebox-runtime --binaries "$PWD/target/release" --firecracker-directory "$PWD/.local/firecracker" --kernel "$PWD/.local/kernel/vmlinux" --cgroup-parent dabblebox-validation --vcpus 4 --memory-mib 1024 --scratch-gib 16
+          sudo mkdir -p /tmp/dabblebox-runtime/images/default
+          sudo cp --sparse=always .local/image/*.erofs .local/image/*.ext4 .local/image/*.json /tmp/dabblebox-runtime/images/default/
+      - name: Run real warm and cold restores
+        run: sudo tools/runtime-smoke.py --config /tmp/dabblebox-config --binaries "$PWD/target/release" --report "$PWD/.local/runtime-report"
+      - name: Upload runtime evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-evidence
+          path: .local/runtime-report/
+          if-no-files-found: ignore
+          retention-days: 14
