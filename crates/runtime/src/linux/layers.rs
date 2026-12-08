@@ -21,6 +21,7 @@ struct Entry {
 }
 struct Entries {
     by_name: BTreeMap<String, Entry>,
+    by_inode: BTreeMap<u64, String>,
     next_inode: u64,
 }
 pub struct LayerCatalog {
@@ -38,6 +39,8 @@ pub struct LayerMount {
     pub catalog: Arc<LayerCatalog>,
     unmount: SessionUnmounter,
     worker: std::thread::JoinHandle<std::io::Result<()>>,
+    reads: tokio_util::task::TaskTracker,
+    stop: tokio_util::sync::CancellationToken,
 }
 
 impl LayerCatalog {
@@ -64,6 +67,7 @@ impl LayerCatalog {
             }
             let inode = entries.next_inode;
             entries.next_inode = inode.checked_add(1).ok_or(RuntimeError::Worker)?;
+            entries.by_inode.insert(inode, name.clone());
             entries.by_name.insert(
                 name.clone(),
                 Entry {
@@ -80,13 +84,11 @@ impl LayerCatalog {
         })
     }
     fn reader(&self, inode: u64) -> Result<Option<ArtifactReader>> {
-        Ok(self
-            .entries
-            .lock()
-            .map_err(|_| RuntimeError::Worker)?
-            .by_name
-            .values()
-            .find(|entry| entry.inode == inode)
+        let entries = self.entries.lock().map_err(|_| RuntimeError::Worker)?;
+        Ok(entries
+            .by_inode
+            .get(&inode)
+            .and_then(|name| entries.by_name.get(name))
             .map(|entry| entry.reader.clone()))
     }
 }
@@ -96,7 +98,9 @@ impl Drop for LayerLease {
             if let Some(entry) = entries.by_name.get_mut(&self.name) {
                 entry.leases = entry.leases.saturating_sub(1);
                 if entry.leases == 0 {
+                    let inode = entry.inode;
                     entries.by_name.remove(&self.name);
+                    entries.by_inode.remove(&inode);
                     true
                 } else {
                     false
@@ -129,6 +133,7 @@ impl LayerMount {
         let catalog = Arc::new(LayerCatalog {
             entries: Mutex::new(Entries {
                 by_name: BTreeMap::new(),
+                by_inode: BTreeMap::new(),
                 next_inode: 2,
             }),
             notifier: Mutex::new(None),
@@ -137,10 +142,17 @@ impl LayerMount {
         });
         let owned = catalog.clone();
         let runtime = tokio::runtime::Handle::current();
+        let reads = tokio_util::task::TaskTracker::new();
+        let stop = tokio_util::sync::CancellationToken::new();
+        let tracked = reads.clone();
+        let cancelled = stop.clone();
         let (unmount, worker) = tokio::task::spawn_blocking(move || -> Result<_> {
             let fs = LayerFilesystem {
                 catalog: owned.clone(),
                 runtime,
+                reads: tracked,
+                stop: cancelled,
+                slots: Arc::new(tokio::sync::Semaphore::new(64)),
             };
             let mut session = Session::new(
                 fs,
@@ -168,25 +180,35 @@ impl LayerMount {
             catalog,
             unmount,
             worker,
+            reads,
+            stop,
         })
     }
     pub fn is_finished(&self) -> bool {
         self.worker.is_finished()
     }
     pub async fn stop(mut self) -> Result<()> {
-        tokio::task::spawn_blocking(move || -> Result<()> {
+        self.stop.cancel();
+        let reads = self.reads.clone();
+        let outcome = tokio::task::spawn_blocking(move || -> Result<()> {
             self.unmount.unmount()?;
             self.worker.join().map_err(|_| RuntimeError::Worker)??;
             Ok(())
         })
         .await
-        .map_err(|_| RuntimeError::Worker)?
+        .map_err(|_| RuntimeError::Worker)?;
+        reads.close();
+        reads.wait().await;
+        outcome
     }
 }
 
 struct LayerFilesystem {
     catalog: Arc<LayerCatalog>,
     runtime: tokio::runtime::Handle,
+    reads: tokio_util::task::TaskTracker,
+    stop: tokio_util::sync::CancellationToken,
+    slots: Arc<tokio::sync::Semaphore>,
 }
 fn attributes(inode: u64, size: u64) -> FileAttr {
     FileAttr {
@@ -293,15 +315,22 @@ impl Filesystem for LayerFilesystem {
             return;
         }
         let count = u64::from(size).min(reader.artifact.bytes - offset) as usize;
-        // FUSE owns this dedicated thread. No shared-state guard crosses block_on.
-        match self.runtime.block_on(reader.read(offset, count)) {
-            Ok(data) if data.len() == count => reply.data(&data),
-            Ok(_) => reply.error(libc::EIO),
-            Err(error) => {
-                tracing::warn!(error=%error,inode,"immutable layer hydration failed");
-                reply.error(libc::EIO);
+        let Ok(permit) = self.slots.clone().try_acquire_owned() else {
+            reply.error(libc::EAGAIN);
+            return;
+        };
+        let stop = self.stop.clone();
+        // Replies may finish out of order. The mount owns all workers, and each read
+        // is bounded independently so one cold file does not block every VM.
+        self.reads.spawn_on(async move {
+            let _permit = permit;
+            let result = tokio::select! { _ = stop.cancelled() => { reply.error(libc::EIO); return; }, result = reader.read(offset, count) => result };
+            match result {
+                Ok(data) if data.len() == count => reply.data(&data),
+                Ok(_) => reply.error(libc::EIO),
+                Err(error) => { tracing::warn!(error=%error, inode, "immutable layer hydration failed"); reply.error(libc::EIO); }
             }
-        }
+        }, &self.runtime);
     }
     fn readdir(&mut self, _: &Request, inode: u64, _: u64, offset: i64, mut reply: ReplyDirectory) {
         if inode != 1 || offset < 0 {

@@ -28,10 +28,32 @@ jobs:
         run: |
           rustup toolchain install 1.92.0 --profile minimal
           cargo build --release --locked -p dabblebox-host -p dabblebox-control -p dabblebox-guest -p dabblebox-cli
-      - name: Build pinned kernel and layered image
+      - name: Install pinned Firecracker
+        run: tools/install-firecracker.sh .local/firecracker
+      - name: Restore the pinned kernel build
+        id: kernel
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            .local/kernel/vmlinux
+            .local/kernel/kernel.config
+            .local/kernel/kernel.sha256
+          key: kernel-${{ runner.arch }}-${{ hashFiles('tools/build-kernel.sh') }}
+      - name: Build pinned kernel
+        if: steps.kernel.outputs.cache-hit != 'true'
+        run: tools/build-kernel.sh .local/kernel
+      - name: Save the pinned kernel build
+        if: steps.kernel.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .local/kernel/vmlinux
+            .local/kernel/kernel.config
+            .local/kernel/kernel.sha256
+          key: kernel-${{ runner.arch }}-${{ hashFiles('tools/build-kernel.sh') }}
+      - name: Build layered image
         run: |
-          tools/install-firecracker.sh .local/firecracker
-          tools/build-kernel.sh .local/kernel
+          sha256sum --check .local/kernel/kernel.sha256
           mkdir -p .local/empty-repository .local/empty-changes
           sudo tools/build-image.py --output .local/image --guest-binary target/release/dabblebox-guest --guest-config examples/guest.toml --repository .local/empty-repository --changes .local/empty-changes
       - name: Prepare a dedicated disposable reflink filesystem

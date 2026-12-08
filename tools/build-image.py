@@ -73,6 +73,10 @@ def difference(base: Path, changed: Path, destination: Path) -> None:
     for path in sorted(deleted):
         if any(parent in deleted for parent in path.parents):
             continue
+        if any(parent in new and not stat.S_ISDIR(new[parent].st_mode) for parent in path.parents):
+            # Replacing a directory hides all of its former children. Never create
+            # whiteouts through its replacement symlink into the build host.
+            continue
         target = destination / path
         target.parent.mkdir(parents=True, exist_ok=True)
         os.mknod(target, stat.S_IFCHR | 0o600, os.makedev(0, 0))
@@ -147,6 +151,11 @@ def main() -> None:
     os.chown(base / "workspace", 1000, 1000)
     os.chown(base / "home/sandbox", 1000, 1000)
     (base / "tmp").chmod(0o1777)
+    security = "https://security.ubuntu.com/ubuntu" if arch == "amd64" else mirror
+    sources = [f"deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] {origin} {suite} main universe" for origin, suite in [(mirror, "noble"), (mirror, "noble-updates"), (security, "noble-security")]]
+    (base / "etc/apt/sources.list").write_text("\n".join(sources) + "\n")
+    run("chroot", base, "apt-get", "update")
+    run("chroot", base, "apt-get", "upgrade", "--yes")
     package_cleanup(base)
     expanded = output / "tool-root"
     run("cp", "--archive", base, expanded)

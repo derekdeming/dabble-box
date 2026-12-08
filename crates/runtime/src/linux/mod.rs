@@ -5,3 +5,5 @@ pub mod overlay;
 pub mod proxy;
 pub mod ublk;
 pub mod vm;
+
+mod console;

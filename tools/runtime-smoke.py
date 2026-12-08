@@ -11,6 +11,7 @@ import concurrent.futures
 import json
 from pathlib import Path
 import signal
+import shutil
 import subprocess
 import time
 import tomllib
@@ -131,6 +132,10 @@ def main() -> None:
         finally:
             stop(controller)
             (args.report / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+            config = tomllib.loads((args.config / "host.toml").read_text())
+            diagnostics = Path(config["runtime"]["root"]) / "diagnostics"
+            if diagnostics.is_dir():
+                shutil.copytree(diagnostics, args.report / "private-console-tails")
             host_log.close()
             control_log.close()
     print(json.dumps(report, indent=2))

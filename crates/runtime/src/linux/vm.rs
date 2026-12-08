@@ -73,6 +73,7 @@ pub struct VirtualMachine {
     vmm: Firecracker,
     pub guest: GuestClient,
     process: Option<Child>,
+    console: Option<super::console::Console>,
     proxy: Option<ProxyService>,
     pager: Option<MemoryPager>,
     device: Option<BlockDevice>,
@@ -135,6 +136,7 @@ impl VirtualMachine {
             vmm,
             guest,
             process: None,
+            console: None,
             proxy: None,
             pager: None,
             device: None,
@@ -342,8 +344,8 @@ impl VirtualMachine {
         ]);
         command
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
         // No guest NIC is configured; the VMM also receives a private host network namespace.
         unsafe {
@@ -354,7 +356,18 @@ impl VirtualMachine {
                 Ok(())
             });
         }
-        self.process = Some(command.spawn()?);
+        let mut process = command.spawn()?;
+        let stdout = process.stdout.take().ok_or(RuntimeError::Worker)?;
+        let stderr = process.stderr.take().ok_or(RuntimeError::Worker)?;
+        self.console = Some(super::console::Console::start(
+            stdout,
+            stderr,
+            self.config
+                .root
+                .join("diagnostics")
+                .join(format!("{}.log", self.id)),
+        ));
+        self.process = Some(process);
         let until = tokio::time::Instant::now() + deadline;
         while !tokio::fs::try_exists(self.jail.join("api.socket")).await? {
             if self
@@ -411,7 +424,7 @@ impl VirtualMachine {
         let mut entropy = vec![0; 32];
         getrandom::fill(&mut entropy)
             .map_err(|_| RuntimeError::Configuration("host entropy unavailable".into()))?;
-        let identity = Identity {
+        let mut identity = Identity {
             sandbox: self.id,
             generation: self.generation,
             machine_id: Uuid::new_v4(),
@@ -419,6 +432,7 @@ impl VirtualMachine {
             entropy,
         };
         loop {
+            identity.unix_ms = unix_ms()?;
             match self
                 .guest
                 .request(
@@ -624,6 +638,14 @@ impl VirtualMachine {
             }
             .await;
             if let Err(error) = stopped {
+                problem = Some(error);
+            }
+        }
+        if let Some(console) = self.console.take() {
+            if let Err(error) = console
+                .finish(Duration::from_millis(self.config.shutdown_timeout_ms))
+                .await
+            {
                 problem = Some(error);
             }
         }

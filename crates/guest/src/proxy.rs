@@ -29,22 +29,32 @@ pub async fn run(maximum: usize, stop: CancellationToken) -> Result<()> {
     Ok(())
 }
 async fn serve(mut client: TcpStream) -> Result<()> {
-    let mut header = Vec::new();
-    let end;
-    loop {
-        let mut byte = [0];
-        if client.read(&mut byte).await? == 0 {
-            return Ok(());
+    let (header, end) = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut header = Vec::new();
+        let mut buffer = [0; 4096];
+        loop {
+            let available = (16_usize * 1024)
+                .saturating_sub(header.len())
+                .min(buffer.len());
+            if available == 0 {
+                return Err(RuntimeError::Protocol("proxy header too large".into()));
+            }
+            let count = client.read(&mut buffer[..available]).await?;
+            if count == 0 {
+                return Err(RuntimeError::Protocol("incomplete proxy header".into()));
+            }
+            let search = header.len().saturating_sub(3);
+            header.extend_from_slice(&buffer[..count]);
+            if let Some(index) = header[search..]
+                .windows(4)
+                .position(|part| part == b"\r\n\r\n")
+            {
+                return Ok((header, search + index + 4));
+            }
         }
-        header.push(byte[0]);
-        if header.len() > 16 * 1024 {
-            return Err(RuntimeError::Protocol("proxy header too large".into()));
-        }
-        if header.ends_with(b"\r\n\r\n") {
-            end = header.len();
-            break;
-        }
-    }
+    })
+    .await
+    .map_err(|_| RuntimeError::Deadline)??;
     let text = std::str::from_utf8(&header[..end])
         .map_err(|_| RuntimeError::Protocol("proxy header is not UTF8".into()))?;
     let mut lines = text.split("\r\n");
@@ -115,6 +125,9 @@ async fn serve(mut client: TcpStream) -> Result<()> {
         }
         outgoing.push_str("\r\n");
         upstream.write_all(outgoing.as_bytes()).await?;
+    }
+    if end < header.len() {
+        upstream.write_all(&header[end..]).await?;
     }
     tokio::io::copy_bidirectional(&mut client, &mut upstream).await?;
     Ok(())

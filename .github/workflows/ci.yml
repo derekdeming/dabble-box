@@ -42,5 +42,6 @@ jobs:
       - name: Check build tooling and guest configuration
         run: |
           python3 -m py_compile tools/*.py
+          python3 -m unittest discover -s tools/tests -v
           bash -n tools/*.sh
           cargo run --locked -p dabblebox-guest -- --config examples/guest.toml --check-config
