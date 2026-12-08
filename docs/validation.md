@@ -2,6 +2,8 @@
 
 Builds, portable contract tests, kernel adapter tests and actual microVM experiments answer different questions. Keep their evidence separate.
 
+The [2026-12-08 baseline](results/2026-12-08/README.md) records a successful real Firecracker run, exact workflow/commit links and the raw four-sandbox burst measurements.
+
 ## Focused automated checks
 
 ```sh

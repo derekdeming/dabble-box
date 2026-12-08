@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "label": "warm-four-sandboxes-control-api",
+  "started_unix_ms": 1796720916817,
+  "request": {
+    "id": "66fccff0-7d57-44d9-90b5-6bf298cceddb",
+    "tenant": "default",
+    "snapshot": "e6f14587-3f5c-4f67-942c-e3dde14e061a",
+    "resources": {
+      "vcpus": 1,
+      "memory_mib": 256,
+      "scratch_bytes": 4294967296
+    },
+    "egress": {
+      "allow": []
+    },
+    "lifetime_seconds": 300
+  },
+  "concurrency": 4,
+  "samples": [
+    {
+      "sandbox": "d7d0df81-65cc-4e61-a02d-fa6cdcfdb54f",
+      "started_ms": 0.17582399999999998,
+      "ready_ms": 242.432198,
+      "interactive_ms": 292.68910999999997,
+      "error": null,
+      "cleanup_error": null
+    },
+    {
+      "sandbox": "43f9d482-b177-4a85-83f0-9a0f77dc266f",
+      "started_ms": 0.0030989999999999998,
+      "ready_ms": 239.959771,
+      "interactive_ms": 293.02225500000003,
+      "error": null,
+      "cleanup_error": null
+    },
+    {
+      "sandbox": "09a9cadf-115b-497f-949a-9ce4af3945c6",
+      "started_ms": 0.14097099999999999,
+      "ready_ms": 247.815784,
+      "interactive_ms": 292.987104,
+      "error": null,
+      "cleanup_error": null
+    },
+    {
+      "sandbox": "e1463d05-38fe-45de-a9c3-5567b8d006f8",
+      "started_ms": 0.044271,
+      "ready_ms": 240.869755,
+      "interactive_ms": 292.98781,
+      "error": null,
+      "cleanup_error": null
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "source_commit": "fcb69be7d56ed32dcf3e355a6bed84da0685583b",
+  "runtime_run": "https://github.com/derekdeming/dabble-box/actions/runs/48025336999",
+  "checks_run": "https://github.com/derekdeming/dabble-box/actions/runs/48025337035",
+  "hardware": {
+    "host_kernel": "7.0.0-1018-aws",
+    "vcpus": "4",
+    "cpu_model": "Intel(R) Xeon(R) 6975P-C",
+    "hypervisor": "KVM",
+    "memory_reported": "15Gi"
+  },
+  "host_count": 1,
+  "runner": "ubuntu-24.04, standard GitHub-hosted VM",
+  "filesystem": "12 GiB file-backed XFS, reflink=1, 4096-byte blocks",
+  "durable_store": "local directory",
+  "guest_kernel": "6.18.67"
+}

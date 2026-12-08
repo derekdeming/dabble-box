@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "checks": [
+    "golden snapshot published",
+    "warm restores have distinct identities and random samples",
+    "CLI file upload and download preserve exact bytes",
+    "writable disks remain independent",
+    "Python and Node run with a named non-root user; only loopback exists",
+    "cold restore reads through userfaultfd and ublk",
+    "differential snapshot preserves private writes",
+    "four-sandbox CLI burst reaches the first guest command and cleans up"
+  ],
+  "complete": true,
+  "platform": {
+    "architecture": "x86_64",
+    "firecracker_version": "1.18.0",
+    "cpu_fingerprint": "fc3bbfdd3e8bb1f4a0269e10f0898887882e3dd4a1b82b57f1b3acafecd91cec",
+    "cpu_template": null,
+    "kernel_sha256": "d05d6b5dc0c22eb0d30c71f859502c9c1da5c40912df04aeaed52d8be7082d79",
+    "guest_protocol": 1
+  }
+}

@@ -4,6 +4,8 @@ A self-hosted Firecracker sandbox platform for running untrusted code in small L
 
 **Status: implementation preview.** The repository contains the control plane, host daemon, guest agent, storage engine, CLI, image tools, service units, and focused tests. Linux compilation and portable correctness checks are separate from actual microVM execution. Consult [validation](docs/validation.md) before treating an adapter or performance target as proven. This is not yet a production release or an independently audited isolation boundary.
 
+The [first real Linux baseline](docs/results/2026-12-08/README.md) passed warm/cold restores, differential snapshots, Python/Node execution, CLI file transfers and a four-sandbox burst. All four reached their first command within 294 ms in that single colocated run. The linked report includes raw results, hardware and limits; larger-scale blog performance remains to be reproduced.
+
 The architectural reference is [Core Automation’s Some Assembly Required](https://www.coreauto.com/some-assembly-required). dabbleBox is an independent implementation of the published mechanisms; the article does not provide the authors’ complete implementation. The documentation maps each supplied design to the code and states the remaining differences. Published Corebox timings and fleet counts are not dabbleBox results.
 
 ## What is implemented
