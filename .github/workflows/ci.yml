@@ -1,0 +1,31 @@
+name: Rust checks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_BUILD_JOBS: 8
+  CARGO_TERM_COLOR: always
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native prerequisites
+        run: sudo apt-get update && sudo apt-get install -y clang libclang-dev pkg-config libudev-dev
+      - name: Install pinned Rust
+        run: rustup toolchain install 1.92.0 --profile minimal --component rustfmt --component clippy
+      - name: Compile Linux adapters
+        run: cargo check --locked -p dabblebox-runtime --features host --all-targets
+      - name: Check core contracts
+        run: cargo test --locked -p dabblebox-core --test contracts
+      - name: Check storage integrity
+        run: cargo test --locked -p dabblebox-storage --test integrity
+      - name: Check bounded process and framing I/O
+        run: cargo test --locked -p dabblebox-runtime --test io

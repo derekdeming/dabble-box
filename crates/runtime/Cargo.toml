@@ -1,0 +1,42 @@
+[package]
+name = "dabblebox-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = ["host"]
+host = ["dep:dabblebox-storage", "dep:reqwest", "dep:fuser", "dep:libublk", "dep:userfaultfd"]
+
+[dependencies]
+dabblebox-core.workspace = true
+dabblebox-storage = { workspace = true, optional = true }
+async-trait.workspace = true
+bytes.workspace = true
+futures.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+libc.workspace = true
+reqwest = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+fuser = { workspace = true, optional = true }
+libublk = { workspace = true, optional = true }
+nix.workspace = true
+tokio-vsock.workspace = true
+userfaultfd = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

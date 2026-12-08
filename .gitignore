@@ -1,0 +1,10 @@
+/target/
+/.local/
+*.pem
+*.key
+.env
+.DS_Store
+*.sqlite*
+*.ext4
+*.erofs
+*.snapshot
