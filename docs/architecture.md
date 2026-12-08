@@ -7,10 +7,10 @@ The eight supplied diagrams describe mechanisms rather than a user interface. Th
 | Supplied design | dabbleBox implementation | Evidence or difference |
 | --- | --- | --- |
 | Containers / microVMs / full VMs | Firecracker plus a guest kernel, wrapped by the jailer | No container runtime substitutes for a microVM |
-| Nested isolation walls | `runtime/linux/vm.rs`, `guest/workloads.rs`, `runtime/linux/proxy.rs` | Kernel/hypervisor isolation still needs hardware and adversarial validation |
+| Nested isolation walls | `runtime/linux/vm/`, `guest/workloads.rs`, `runtime/linux/proxy.rs` | Kernel/hypervisor isolation still needs hardware and adversarial validation |
 | Four image layers | `tools/build-image.py`, `runtime/linux/layers.rs`, `guest/init.rs` | Exactly four EROFS layers; identical tenant-scoped content shares one host file |
 | L0–L6 byte hierarchy | `storage/resolver.rs`, `storage/cache.rs`, Linux memory/disk adapters | Sizes are configurable; reference cache sizes and latencies are not defaults or measured claims |
-| Two-phase snapshot publication | `runtime/linux/vm.rs`, `storage/repository.rs` | Full memory capture is synchronous; Firecracker differential snapshots remain an upstream preview feature |
+| Two-phase snapshot publication | `runtime/linux/vm/`, `storage/repository.rs` | Full memory capture is synchronous; Firecracker differential snapshots remain an upstream preview feature |
 | Fork identity barrier | `core/state.rs`, `guest/server.rs`, `guest/services.rs` | Kernel RNG is forcibly reseeded; arbitrary application RNG/socket state needs a declared service contract |
 | Locality-aware placement | `core/placement.rs`, `control/database.rs` | Busy cost currently uses allocated vCPUs, rather than a learned predictor |
 | Golden snapshot and many hosts | Host registration, persistent reservations, CLI fan-out, peer reads | Cross-host scale, recovery and burst timings require a real fleet experiment |

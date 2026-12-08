@@ -79,7 +79,7 @@ def main() -> None:
     parser.add_argument("--binaries", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
-    args.report.mkdir(exist_ok=False)
+    args.report.mkdir(mode=0o700, exist_ok=False)
     seed = json.loads((args.config / "seed.json").read_text())
     host, control = [Client(args.config / f"client-{name}.toml") for name in ["host", "control"]]
     host_log = (args.report / "host.log").open("w")
