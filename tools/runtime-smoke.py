@@ -9,6 +9,7 @@ import argparse
 import base64
 import concurrent.futures
 import json
+import os
 from pathlib import Path
 import signal
 import shutil
@@ -84,9 +85,10 @@ def main() -> None:
     host, control = [Client(args.config / f"client-{name}.toml") for name in ["host", "control"]]
     host_log = (args.report / "host.log").open("w")
     control_log = (args.report / "control.log").open("w")
-    controller = subprocess.Popen([str(args.binaries / "dabblebox-control"), "--config", str(args.config / "control.toml")], stdout=control_log, stderr=subprocess.STDOUT)
+    environment = {**os.environ, "RUST_LOG": "info"}
+    controller = subprocess.Popen([str(args.binaries / "dabblebox-control"), "--config", str(args.config / "control.toml")], stdout=control_log, stderr=subprocess.STDOUT, env=environment)
     def start_host() -> subprocess.Popen:
-        return subprocess.Popen([str(args.binaries / "dabblebox-host"), "serve", "--config", str(args.config / "host.toml")], stdout=host_log, stderr=subprocess.STDOUT)
+        return subprocess.Popen([str(args.binaries / "dabblebox-host"), "serve", "--config", str(args.config / "host.toml")], stdout=host_log, stderr=subprocess.STDOUT, env=environment)
     daemon = start_host()
     report: dict = {"version": 1, "checks": [], "complete": False}
     try:

@@ -37,6 +37,7 @@ jobs:
         run: |
           cargo test --locked -p dabblebox-runtime --test disk
           cargo test --locked -p dabblebox-runtime --lib linux::memory::tests
+          cargo test --locked -p dabblebox-runtime --lib linux::ublk::tests
       - name: Check formatting
         run: cargo fmt --all --check
       - name: Lint service and Linux adapter crates

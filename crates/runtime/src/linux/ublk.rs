@@ -10,6 +10,54 @@ use std::{
 };
 use tokio::sync::oneshot;
 
+#[derive(Debug, Eq, PartialEq)]
+enum BlockRequest {
+    Read {
+        offset: u64,
+        count: usize,
+    },
+    Write {
+        offset: u64,
+        count: usize,
+        force_flush: bool,
+    },
+    Flush,
+}
+impl BlockRequest {
+    fn decode(flags: u32, sector: u64, sectors: u32, capacity: usize) -> Result<Self> {
+        let operation = flags & 0xff;
+        // Flush carries no data range. Linux may leave its sector at the sentinel
+        // value u64::MAX; interpreting that as a byte address incorrectly returns EIO.
+        if operation == libublk::sys::UBLK_IO_OP_FLUSH {
+            return Ok(Self::Flush);
+        }
+        if !matches!(
+            operation,
+            libublk::sys::UBLK_IO_OP_READ | libublk::sys::UBLK_IO_OP_WRITE
+        ) {
+            return Err(RuntimeError::Protocol("unsupported ublk operation".into()));
+        }
+        let offset = sector
+            .checked_mul(512)
+            .ok_or_else(|| RuntimeError::Protocol("ublk offset overflow".into()))?;
+        let count = (sectors as usize)
+            .checked_mul(512)
+            .ok_or_else(|| RuntimeError::Protocol("ublk length overflow".into()))?;
+        if count > capacity {
+            return Err(RuntimeError::Protocol("ublk request exceeds buffer".into()));
+        }
+        Ok(if operation == libublk::sys::UBLK_IO_OP_READ {
+            Self::Read { offset, count }
+        } else {
+            Self::Write {
+                offset,
+                count,
+                force_flush: flags & libublk::sys::UBLK_IO_F_FUA != 0,
+            }
+        })
+    }
+}
+
 pub struct BlockDevice {
     pub path: PathBuf,
     id: i32,
@@ -42,48 +90,39 @@ impl BlockDevice {
                         .map_err(|e| RuntimeError::Protocol(format!("ublk fetch: {e}")))?;
                     queue.wait_and_handle_io(|q, tag, _| {
                         let descriptor = q.get_iod(tag);
-                        let offset = descriptor.start_sector.checked_mul(512);
-                        let count = (descriptor.nr_sectors as usize).checked_mul(512);
-                        let operation = descriptor.op_flags & 0xff;
                         let outcome = (|| -> Result<i32> {
-                            let offset = offset.ok_or_else(|| {
-                                RuntimeError::Protocol("ublk offset overflow".into())
-                            })?;
-                            let count = count.ok_or_else(|| {
-                                RuntimeError::Protocol("ublk length overflow".into())
-                            })?;
                             let buffer = buffers.get_mut(tag as usize).ok_or_else(|| {
                                 RuntimeError::Protocol("ublk tag outside queue".into())
                             })?;
-                            if count > buffer.as_slice().len() {
-                                return Err(RuntimeError::Protocol(
-                                    "ublk request exceeds buffer".into(),
-                                ));
-                            }
-                            match operation {
-                                libublk::sys::UBLK_IO_OP_READ => {
+                            match BlockRequest::decode(
+                                descriptor.op_flags,
+                                descriptor.start_sector,
+                                descriptor.nr_sectors,
+                                buffer.as_slice().len(),
+                            )? {
+                                BlockRequest::Read { offset, count } => {
                                     let data = runtime.block_on(disk.read(offset, count))?;
                                     buffer.as_mut_slice()[..count].copy_from_slice(&data);
+                                    Ok(count as i32)
                                 }
-                                libublk::sys::UBLK_IO_OP_WRITE => {
+                                BlockRequest::Write {
+                                    offset,
+                                    count,
+                                    force_flush,
+                                } => {
                                     runtime.block_on(
                                         disk.write(offset, &buffer.as_slice()[..count]),
                                     )?;
-                                    if descriptor.op_flags & libublk::sys::UBLK_IO_F_FUA != 0 {
+                                    if force_flush {
                                         disk.flush()?;
                                     }
+                                    Ok(count as i32)
                                 }
-                                libublk::sys::UBLK_IO_OP_FLUSH => {
+                                BlockRequest::Flush => {
                                     disk.flush()?;
-                                    return Ok(0);
-                                }
-                                _ => {
-                                    return Err(RuntimeError::Protocol(
-                                        "unsupported ublk operation".into(),
-                                    ));
+                                    Ok(0)
                                 }
                             }
-                            Ok(count as i32)
                         })();
                         let result = match outcome {
                             Ok(result) => result,
@@ -157,6 +196,28 @@ impl BlockDevice {
         .await
         .map_err(|_| RuntimeError::Worker)??;
         self.worker.await.map_err(|_| RuntimeError::Worker)??;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BlockRequest;
+    #[test]
+    fn flush_does_not_interpret_data_transfer_fields() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            BlockRequest::decode(
+                libublk::sys::UBLK_IO_OP_FLUSH,
+                u64::MAX,
+                u32::MAX,
+                128 * 1024
+            )?,
+            BlockRequest::Flush
+        );
+        assert!(
+            BlockRequest::decode(libublk::sys::UBLK_IO_OP_READ, u64::MAX, 1, 128 * 1024).is_err()
+        );
+        assert!(BlockRequest::decode(libublk::sys::UBLK_IO_OP_WRITE, 0, 257, 128 * 1024).is_err());
         Ok(())
     }
 }
